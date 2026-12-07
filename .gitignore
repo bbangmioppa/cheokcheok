@@ -1,0 +1,9 @@
+*.exe
+*.log
+*.zip
+shots/
+data/
+data_share/
+share_build/
+*selftest*.txt
+motion_*.png
