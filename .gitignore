@@ -1,6 +1,7 @@
 *.exe
 *.log
 *.zip
+*.sha256
 shots/
 data/
 data_share/

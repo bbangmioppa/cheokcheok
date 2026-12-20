@@ -138,10 +138,12 @@ namespace CheokCheok
         }
 
         // ───── 찾기 ─────
-        internal sealed class Hit { internal Point TopLeft; internal double Score; internal int W, H; }
+        internal sealed class Hit { internal Point TopLeft; internal double Score; internal int W, H; internal double Scale = 1; }
+        // 12/9 화면 배율(브라우저 확대·다른 모니터)이 찍을 때와 달라도 찾아보는 크기들
+        static readonly double[] Scales = { 0.9, 1.1, 0.8, 1.25, 0.75, 1.5, 0.67 };
 
         // 샘플 점: (x,y,값) — 무늬가 뚜렷한 점부터 앞에 둬서 틀린 자리는 빨리 포기하게 해요
-        sealed class Samples { internal int[] Off; internal int[] X, Y; internal byte[] V; internal double Mean, Norm; internal int Count; }
+        sealed class Samples { internal int[] X, Y; internal byte[] V; internal double Mean, Norm; internal int Count; }
 
         static Samples MakeSamples(byte[] t, int tw, int th, int max)
         {
@@ -179,8 +181,116 @@ namespace CheokCheok
         // 화면(gray)에서 그림(t)을 찾아요. 정확도(0.7~0.99) 이상인 가장 좋은 자리 하나, 없으면 null.
         internal static Hit Locate(byte[] img, int iw, int ih, byte[] t, int tw, int th, double accuracy, Func<bool> cancelled)
         {
-            if (tw > iw || th > ih || tw < 4 || th < 4) return null;
+            Hit near;
+            return Search(img, iw, ih, t, tw, th, accuracy, cancelled, out near);
+        }
+
+        // 12/9 찾으면 그 자리, 못 찾으면 null. near = 못 찾았을 때 가장 닮았던 자리(점수 안내용)
+        // ① 빠른 훑기(밝기 차) ② 안 되면 모양 비교로 다시(마우스 올림으로 색이 바뀐 단추) ③ 그래도 안 되면 크기를 바꿔서(화면 배율)
+        internal static Hit Search(byte[] img, int iw, int ih, byte[] t, int tw, int th, double accuracy, Func<bool> cancelled, out Hit near)
+        {
+            near = null;
+            if (tw < 4 || th < 4) return null;
             accuracy = Math.Max(0.5, Math.Min(0.995, accuracy));
+            Hit first = QuickPass(img, iw, ih, t, tw, th, accuracy, cancelled);
+            if (first != null && first.Score >= accuracy) return first;
+            near = first;
+            Hit shape = ShapePass(img, iw, ih, t, tw, th, cancelled);
+            if (shape != null && shape.Score >= accuracy) return shape;
+            if (shape != null && (near == null || shape.Score > near.Score)) near = shape;
+            Hit best = null;
+            foreach (double k in Scales)
+            {
+                if (cancelled != null && cancelled()) return null;
+                int nw = (int)Math.Round(tw * k), nh = (int)Math.Round(th * k);
+                if (nw < MinSide || nh < MinSide) continue;
+                Hit h = ShapePass(img, iw, ih, Resize(t, tw, th, nw, nh), nw, nh, cancelled);
+                if (h == null) continue;
+                h.Scale = k;
+                if (best == null || h.Score > best.Score) best = h;
+                if (best.Score >= Math.Max(0.97, accuracy)) break;
+            }
+            if (best != null && best.Score >= accuracy) return best;
+            if (best != null && (near == null || best.Score > near.Score)) near = best;
+            return null;
+        }
+
+        static byte[] Resize(byte[] src, int w, int h, int nw, int nh)
+        {
+            var r = new byte[nw * nh];
+            for (int y = 0; y < nh; y++)
+            {
+                double sy = Math.Max(0, Math.Min(h - 1, (y + 0.5) * h / nh - 0.5));
+                int y0 = (int)sy, y1 = Math.Min(h - 1, y0 + 1); double fy = sy - y0;
+                for (int x = 0; x < nw; x++)
+                {
+                    double sx = Math.Max(0, Math.Min(w - 1, (x + 0.5) * w / nw - 0.5));
+                    int x0 = (int)sx, x1 = Math.Min(w - 1, x0 + 1); double fx = sx - x0;
+                    double top = src[y0 * w + x0] * (1 - fx) + src[y0 * w + x1] * fx;
+                    double bottom = src[y1 * w + x0] * (1 - fx) + src[y1 * w + x1] * fx;
+                    r[y * nw + x] = (byte)(top * (1 - fy) + bottom * fy + 0.5);
+                }
+            }
+            return r;
+        }
+
+        // 모양(정규화 상관)으로 거칠게 훑어 좋은 자리 몇 곳을 정확히 따져요. 밝기·색이 달라져도 모양이 같으면 걸려요.
+        static Hit ShapePass(byte[] img, int iw, int ih, byte[] t, int tw, int th, Func<bool> cancelled)
+        {
+            if (tw > iw || th > ih) return null;
+            int side = Math.Min(tw, th);
+            int f = side >= 48 ? 4 : side >= 16 ? 2 : 1;
+            int rw, rh, rtw, rth;
+            byte[] ri = Reduce(img, iw, ih, f, out rw, out rh);
+            byte[] rt = Reduce(t, tw, th, f, out rtw, out rth);
+            if (rtw > rw || rth > rh) return null;
+            Samples coarse = MakeSamples(rt, rtw, rth, 200);
+            var cands = new List<KeyValuePair<double, long>>();
+            double floor = 0.45;
+            for (int y = 0; y <= rh - rth; y++)
+            {
+                if ((y & 15) == 0 && cancelled != null && cancelled()) return null;
+                for (int x = 0; x <= rw - rtw; x++)
+                {
+                    double s = Ncc(ri, rw, x, y, coarse);
+                    if (s <= floor) continue;
+                    cands.Add(new KeyValuePair<double, long>(-s, ((long)y << 32) | (uint)x));
+                    if (cands.Count > 3000) { Trim(cands, 200); floor = Math.Max(floor, -cands[cands.Count - 1].Key); }
+                }
+            }
+            if (cands.Count == 0) return null;
+            Trim(cands, 60);
+            return Refine(img, iw, ih, t, tw, th, f, cands, cancelled);
+        }
+
+        // 후보 자리 둘레를 원래 크기로 정확히 따져 가장 좋은 하나
+        static Hit Refine(byte[] img, int iw, int ih, byte[] t, int tw, int th, int f, List<KeyValuePair<double, long>> cands, Func<bool> cancelled)
+        {
+            Samples fine = MakeSamples(t, tw, th, 1500);
+            Hit best = null;
+            var done = new HashSet<long>();
+            foreach (var c in cands)
+            {
+                if (cancelled != null && cancelled()) return null;
+                int cx = (int)(c.Value & 0xFFFFFFFF), cy = (int)(c.Value >> 32);
+                int bx = cx * f, by = cy * f;
+                for (int dy = -f; dy <= f; dy++)
+                    for (int dx = -f; dx <= f; dx++)
+                    {
+                        int x = bx + dx, y = by + dy;
+                        if (x < 0 || y < 0 || x + tw > iw || y + th > ih) continue;
+                        long key = ((long)y << 32) | (uint)x;
+                        if (!done.Add(key)) continue;
+                        double score = Ncc(img, iw, x, y, fine);
+                        if (best == null || score > best.Score) best = new Hit { TopLeft = new Point(x, y), Score = score, W = tw, H = th };
+                    }
+            }
+            return best;
+        }
+
+        static Hit QuickPass(byte[] img, int iw, int ih, byte[] t, int tw, int th, double accuracy, Func<bool> cancelled)
+        {
+            if (tw > iw || th > ih) return null;
             int side = Math.Min(tw, th);
             int f = side >= 40 ? 4 : side >= 20 ? 2 : 1;
             int rw, rh, rtw, rth;
@@ -209,27 +319,7 @@ namespace CheokCheok
             }
             if (cands.Count == 0) return null;
             Trim(cands, 40);
-
-            Samples fine = MakeSamples(t, tw, th, 1500);
-            Hit best = null;
-            var done = new HashSet<long>();
-            foreach (var c in cands)
-            {
-                if (cancelled != null && cancelled()) return null;
-                int cx = (int)(c.Value & 0xFFFFFFFF), cy = (int)(c.Value >> 32);
-                int bx = cx * f, by = cy * f;
-                for (int dy = -f; dy <= f; dy++)
-                    for (int dx = -f; dx <= f; dx++)
-                    {
-                        int x = bx + dx, y = by + dy;
-                        if (x < 0 || y < 0 || x + tw > iw || y + th > ih) continue;
-                        long key = ((long)y << 32) | (uint)x;
-                        if (!done.Add(key)) continue;
-                        double score = Ncc(img, iw, x, y, fine);
-                        if (best == null || score > best.Score) best = new Hit { TopLeft = new Point(x, y), Score = score, W = tw, H = th };
-                    }
-            }
-            return best != null && best.Score >= accuracy ? best : null;
+            return Refine(img, iw, ih, t, tw, th, f, cands, cancelled);
         }
 
         static void Trim(List<KeyValuePair<double, long>> list, int keep)
@@ -342,7 +432,8 @@ namespace CheokCheok
             {
                 Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;   // 훑는 동안 다른 프로그램이 먼저 일하게
                 string note = null;
-                while (true)
+                Hit near = null;
+                for (int round = 0; ; round++)
                 {
                     if (cancelled()) return "⏹ 멈췄어요";
                     long t0 = sw.ElapsedMilliseconds;
@@ -354,7 +445,18 @@ namespace CheokCheok
                         using (Bitmap shot = Grab(area))
                         {
                             int iw, ih; byte[] ig = Gray(shot, out iw, out ih);
-                            hit = Locate(ig, iw, ih, tg, tw, th, acc, cancelled);
+                            // 12/9 꼼꼼히 보기(모양·크기 바꿔 가며)는 CPU를 더 써서 세 번에 한 번 · 나머지는 빠른 훑기
+                            if (round % 3 == 1 || limit == 0)
+                            {
+                                Hit closest;
+                                hit = Search(ig, iw, ih, tg, tw, th, acc, cancelled, out closest);
+                                if (closest != null && (near == null || closest.Score > near.Score)) near = closest;
+                            }
+                            else
+                            {
+                                Hit quick = QuickPass(ig, iw, ih, tg, tw, th, acc, cancelled);
+                                if (quick != null && quick.Score >= acc) hit = quick;
+                            }
                         }
                         if (cancelled()) return "⏹ 멈췄어요";
                         if (hit != null)
@@ -375,8 +477,8 @@ namespace CheokCheok
                     SleepCancel((int)Math.Max(250, Math.Min(1500, took * 2)), cancelled);   // 느린 훑기는 더 쉬어서 CPU 를 오래 안 잡아요
                 }
                 miss = true;
-                return limit == 0 ? "⏱ 그림 ‘" + name + "’이(가) 지금 안 보여서 건너뛰었어요" + (note != null ? " (" + note + ")" : "")
-                    : "⏱ " + (limit / 1000) + "초 안에 그림 ‘" + name + "’을(를) 못 찾았어요" + (note != null ? " (" + note + ")" : "");
+                return (limit == 0 ? "⏱ 그림 ‘" + name + "’이(가) 지금 안 보여서 건너뛰었어요" : "⏱ " + (limit / 1000) + "초 안에 그림 ‘" + name + "’을(를) 못 찾았어요")
+                    + (note != null ? " (" + note + ")" : "\n" + Explain(near, (int)Math.Round(acc * 100)));
             }
             finally { Thread.CurrentThread.Priority = old; }
         }
@@ -390,7 +492,24 @@ namespace CheokCheok
         // 편집 창의 '지금 찾아보기' — 한 번만 훑고 결과 글(찾았으면 그 자리를 빨간 테두리로 보여 줘요 · 누르지는 않아요)
         internal static string TryOnce(string name, int accuracyPercent, string area, out Rectangle spot)
         {
-            spot = Rectangle.Empty;
+            Rectangle other; int score, otherScore;
+            return TryOnce(name, accuracyPercent, area, out spot, out score, out other, out otherScore);
+        }
+
+        // 12/9 못 찾았을 때: 까닭과 할 일
+        internal static string Explain(Hit near, int need)
+        {
+            const string again = "→ 그 화면을 띄우고 '화면에서 새로 찍기'로 다시 찍어 주세요.";
+            if (near == null || near.Score < 0.5) return "비슷한 곳도 안 보여요(화면이 안 떠 있거나 가려졌거나, 찾는 범위가 달라요). " + again;
+            int percent = (int)Math.Round(near.Score * 100);
+            string why = near.Scale != 1 ? "화면 배율·브라우저 확대가 찍을 때와 다른 것 같아요." : "모양·색·글자가 찍을 때와 달라졌어요(마우스를 올려 색이 바뀐 것도 그래요).";
+            return "가장 닮은 곳 " + percent + "% (기준 " + need + "%) · " + why + " " + again;
+        }
+
+        // spot/score = 찾은 자리 · other/otherScore = 못 찾았으면 가장 닮은 자리, 찾았으면 또 비슷한 자리(없으면 Empty)
+        internal static string TryOnce(string name, int accuracyPercent, string area, out Rectangle spot, out int score, out Rectangle other, out int otherScore)
+        {
+            spot = Rectangle.Empty; other = Rectangle.Empty; score = 0; otherScore = 0;
             Bitmap tb = LoadBitmap(name);
             if (tb == null) return "그림 파일이 없어요. 먼저 '화면에서 새로 찍기'로 등록해 주세요.";
             int tw, th; byte[] tg;
@@ -398,16 +517,39 @@ namespace CheokCheok
             string why; Rectangle a = ResolveArea(area, out why);
             if (a.IsEmpty) return "찾아볼 수 없어요: " + why;
             var sw = Stopwatch.StartNew();
-            Hit hit;
+            Hit hit, near, twin = null;
+            double need = accuracyPercent / 100.0;
             using (Bitmap shot = Grab(a))
             {
                 int iw, ih; byte[] ig = Gray(shot, out iw, out ih);
-                hit = Locate(ig, iw, ih, tg, tw, th, accuracyPercent / 100.0, null);
+                hit = Search(ig, iw, ih, tg, tw, th, need, null, out near);
+                if (hit != null)
+                {
+                    // 같은 모양이 또 있으면 실행 때 엉뚱한 쪽을 누를 수 있어요 → 찾은 자리를 지우고 한 번 더
+                    var rest = (byte[])ig.Clone();
+                    for (int y = hit.TopLeft.Y; y < hit.TopLeft.Y + hit.H; y++)
+                        for (int x = hit.TopLeft.X; x < hit.TopLeft.X + hit.W; x++) rest[y * iw + x] = 128;
+                    int nw = (int)Math.Round(tw * hit.Scale), nh = (int)Math.Round(th * hit.Scale);
+                    Hit again = QuickPass(rest, iw, ih, hit.Scale == 1 ? tg : Resize(tg, tw, th, nw, nh), nw, nh, need, null);
+                    if (again != null && again.Score >= need) twin = again;
+                }
             }
             long ms = sw.ElapsedMilliseconds;
-            if (hit == null) return "못 찾았어요 (찾는 데 " + ms + "ms). 정확도를 낮추거나 찾는 범위를 넓혀 보세요.";
-            spot = new Rectangle(a.X + hit.TopLeft.X, a.Y + hit.TopLeft.Y, hit.W, hit.H);
-            return "찾았어요! 닮은 정도 " + (int)Math.Round(hit.Score * 100) + "% · 찾는 데 " + ms + "ms · 빨간 테두리가 그 자리예요(눌러 보지는 않았어요).";
+            Func<Hit, Rectangle> at = delegate(Hit h) { return new Rectangle(a.X + h.TopLeft.X, a.Y + h.TopLeft.Y, h.W, h.H); };
+            if (hit == null)
+            {
+                if (near != null && near.Score >= 0.5) { other = at(near); otherScore = (int)Math.Round(near.Score * 100); }
+                return "못 찾았어요 (찾는 데 " + ms + "ms).\n" + Explain(near, accuracyPercent) + (other.IsEmpty ? "" : "\n주황 테두리가 가장 닮은 곳이에요.");
+            }
+            spot = at(hit); score = (int)Math.Round(hit.Score * 100);
+            string said = "찾았어요! 닮은 정도 " + score + "% (기준 " + accuracyPercent + "%) · 찾는 데 " + ms + "ms · 빨간 테두리가 그 자리예요(눌러 보지는 않았어요).";
+            if (hit.Scale != 1) said += "\n화면 배율이 달라 크기를 " + hit.Scale + "배로 맞춰 찾았어요. 자주 쓰면 지금 화면에서 다시 찍는 게 정확해요.";
+            if (twin != null)
+            {
+                other = at(twin); otherScore = (int)Math.Round(twin.Score * 100);
+                said += "\n⚠ 비슷한 곳이 또 있어요(주황 테두리 " + otherScore + "%). 엉뚱한 곳을 누를 수 있으니 구별되는 글자까지 넓게 '다시 찍기' 해 주세요.";
+            }
+            return said;
         }
     }
 
@@ -422,18 +564,11 @@ namespace CheokCheok
         RegionPickForm(string hint)
         {
             virt = SystemInformation.VirtualScreen;
-            frozen = ImageFindGrab(virt);
+            frozen = ImageFind.Grab(virt);
             FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false; TopMost = true;
             Bounds = virt; Cursor = Cursors.Cross; DoubleBuffered = true; KeyPreview = true;
             Text = hint;
             Tag = hint;
-        }
-
-        static Bitmap ImageFindGrab(Rectangle r)
-        {
-            var bmp = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
-            using (Graphics g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
-            return bmp;
         }
 
         // 고른 영역(없으면 Empty)과 잘라낸 그림을 돌려줘요

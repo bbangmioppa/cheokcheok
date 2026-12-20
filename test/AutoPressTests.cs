@@ -1,4 +1,4 @@
-// 조건 자동 누르기 시험: 숨은 데스크톱에서 가짜 창만 씀 · 실제 마우스·키보드 입력 없음(진짜 클릭은 꺼 둔 채로 시험)
+﻿// 조건 자동 누르기 시험: 숨은 데스크톱에서 가짜 창만 씀 · 실제 마우스·키보드 입력 없음(진짜 클릭은 꺼 둔 채로 시험)
 // 결과: test\autopress-results.log · 화면 캡처: shots\autopress_*.png
 using System;
 using System.Collections.Generic;
@@ -239,6 +239,172 @@ internal static class AutoPressTests
     static AutoPressRule WordRule(string win, string text, bool test) { var r = new AutoPressRule { WinKey = win, Text = text, Name = "글자 " + text, Find = AutoPressRule.FindWord, Once = true, Test = test }; AutoPress.Put(r); return r; }
     static string Run(AutoPressRule r) { return AutoPress.CheckOne(AutoPress.Get(r.Id), CancellationToken.None) ?? "(null)"; }
 
+    // (591) 매크로 '글자 보이면 클릭'의 찾을 영역: 같은 글자 단추가 둘인 시험 창에서 영역 안의 것만 배경으로 누름
+    static void WordArea()
+    {
+        int left = 0, right = 0; Button bR = null;
+        Form w = OnUi(delegate
+        {
+            var f = MakeForm("단어영역 AP", 10, 320, 420, 160); f.TopMost = true;
+            Btn(f, "다음", 20, 20, delegate { left++; }); bR = Btn(f, "다음", 220, 20, delegate { right++; });
+            f.Show(); return f;
+        });
+        Thread.Sleep(400);
+        IntPtr handle = OnUi(delegate { return w.Handle; });
+        Rectangle around = OnUi(delegate { var r = bR.RectangleToScreen(bR.ClientRectangle); r.Inflate(10, 10); return r; });
+        var front = AutoPress.FrontHandle; AutoPress.FrontHandle = delegate { return handle; };
+        Func<string, string> go = delegate (string area) { return AutoPress.MacroWord("다음", 1, delegate { return false; }, delegate (Point q) { return false; }, area); };
+        string s0 = go("front");
+        Check(s0.StartsWith("🤔") && s0.Contains("2개") && left + right == 0, "영역 없음: 같은 글자 2개 → 지금처럼 안 누름 (" + s0 + ")");
+        string s1 = go(ImageFind.RectText(around));
+        Check(s1.StartsWith("✅") && WaitFor(delegate { return right == 1; }, 2000) && left == 0, "영역 지정: 그 안의 단추만 누름 (왼쪽 " + left + " · 오른쪽 " + right + ") " + s1);
+        string s2 = go(ImageFind.RectText(new Rectangle(around.X, around.Bottom + 40, 60, 30)));
+        Check(s2.StartsWith("⏱") && s2.Contains("고른 영역") && left == 0 && right == 1, "영역 안에 없으면 안 누르고 건너뜀 (" + s2.Split('\n')[0] + ")");
+        AutoPress.FrontHandle = front;
+        OnUi(delegate { w.Close(); return true; });
+    }
+
+    // (596) 누를 자리 표시 · 👀 위치만 보기 · 표시 창이 클릭을 안 가로채는지
+    static void WordShow()
+    {
+        int hit = 0, twoL = 0, twoR = 0; Button b = null;
+        Form w = OnUi(delegate
+        {
+            var f = MakeForm("위치표시 AP", 10, 320, 420, 200); f.TopMost = true;
+            b = Btn(f, "다음", 40, 40, delegate { hit++; });
+            Btn(f, "확인", 40, 110, delegate { twoL++; }); Btn(f, "확인", 220, 110, delegate { twoR++; });
+            f.Show(); return f;
+        });
+        Thread.Sleep(400);
+        IntPtr handle = OnUi(delegate { return w.Handle; });
+        Rectangle want = OnUi(delegate { return b.RectangleToScreen(new Rectangle(Point.Empty, b.Size)); });
+        var shown = new List<Rectangle>(); var sw = System.Diagnostics.Stopwatch.StartNew(); long shownAt = -1; int clicks = 0;
+        Func<string, bool, int, string> go = delegate (string word, bool look, int sec)
+        {
+            shown.Clear(); shownAt = -1; sw.Restart();
+            return AutoPress.MacroWordRun(word, sec, delegate { return false; }, delegate (Point q) { clicks++; return true; }, "front",
+                delegate (Rectangle r) { shown.Add(r); shownAt = sw.ElapsedMilliseconds; }, look, delegate { return handle; });
+        };
+        string s1 = go("다음", true, 1); Thread.Sleep(300);
+        Point center = new Point(want.X + want.Width / 2, want.Y + want.Height / 2);
+        Check(s1.StartsWith("👀") && s1.Contains(center.X + ", " + center.Y) && hit == 0 && clicks == 0, "위치만 보기: 찾은 자리만 알려 주고 안 누름 (" + s1 + " · 누름 " + hit + ")");
+        Check(shown.Count == 1 && Math.Abs(shown[0].X - want.X) <= 2 && Math.Abs(shown[0].Y - want.Y) <= 2 && Math.Abs(shown[0].Width - want.Width) <= 3, "표시 좌표 = 단추 자리 (" + (shown.Count > 0 ? shown[0].ToString() : "없음") + " / " + want + ")");
+        string s2 = go("확인", true, 1);
+        Check(s2.StartsWith("🤔") && shown.Count == 2 && twoL + twoR == 0, "위치만 보기: 2개면 후보 2곳 표시 (" + s2 + ")");
+        sw.Restart(); string s3 = go("없는글자", true, 10);
+        Check(s3.StartsWith("⚠") && s3.Contains("못 찾았어요") && shown.Count == 0 && sw.ElapsedMilliseconds < 8000, "위치만 보기: 못 찾으면 한 번만 보고 바로 알림 (" + sw.ElapsedMilliseconds + "ms)");
+        string s4 = go("다음", false, 1); long total = sw.ElapsedMilliseconds;
+        Check(s4.StartsWith("✅") && WaitFor(delegate { return hit == 1; }, 2000) && shown.Count == 1, "실행: 자리 표시 뒤 누름 (" + s4 + " · 누름 " + hit + ")");
+        Check(shownAt >= 0 && total - shownAt >= AutoPress.ShowBeforeClickMs - 20, "표시하고 " + AutoPress.ShowBeforeClickMs + "ms 뒤에 누름 (" + (total - shownAt) + "ms)");
+        string s5 = go("확인", false, 1);
+        Check(s5.StartsWith("🤔") && shown.Count == 0 && twoL + twoR == 0, "실행: 2개라 안 누를 땐 '여기 누름' 표시도 없음");
+
+        // 진짜 표시 창: 위에 떠 있어도 그 자리의 클릭은 아래 창 몫(마우스 통과) · 초점 안 뺏음 · 1.5초 뒤 사라짐
+        AutoPressSpot spot = OnUi(delegate { AutoPressSpot.Clear(); AutoPressSpot.Press(want, "다음"); return AutoPressSpot.Marks[0]; });
+        Thread.Sleep(300);
+        Check(OnUi(delegate { return spot.Visible && spot.Bounds.Contains(center) && spot.Caption == "여기 누름 · ‘다음’"; }), "표시 창이 누를 곳을 덮고 낱말을 적음");
+        Check(AutoPress.OnTop(handle, center), "표시가 떠 있어도 그 자리 클릭은 아래 창이 받음");
+        Check(go("다음", false, 1).StartsWith("✅") && WaitFor(delegate { return hit == 2; }, 2000), "표시가 떠 있는 동안에도 누름");
+        Check(WaitFor(delegate { return OnUi(delegate { return AutoPressSpot.Marks.Count == 0 && spot.IsDisposed; }); }, 2500), "표시는 잠깐 뒤 스스로 사라짐");
+        OnUi(delegate { w.Close(); return true; });
+    }
+
+    // 효과 C(글자 찾기 빛·밑줄): 훑는 빛 · 찾은 글자 밑줄/체크 · 못 찾음 시계 · 끄면 예전 표시 · 클릭 안 막음
+    static void FindFxTest()
+    {
+        int hit = 0, fallback = 0; Button b = null;
+        Form w = OnUi(delegate
+        {
+            var f = MakeForm("글자효과 AP", 10, 320, 420, 200); f.TopMost = true;
+            b = Btn(f, "결재 올리기", 40, 40, delegate { hit++; });
+            f.Show(); FindFx.Attach(f); return f;
+        });
+        Thread.Sleep(400);
+        IntPtr handle = OnUi(delegate { return w.Handle; });
+        Rectangle form = OnUi(delegate { return w.Bounds; });
+        var front = AutoPress.FrontHandle; AutoPress.FrontHandle = delegate { return handle; };
+        var frames = new List<Rectangle>(); var pics = new List<Bitmap>(); object gate = new object();
+        FxLayer.Peek = delegate (Bitmap bmp, Rectangle area) { lock (gate) { frames.Add(area); if (pics.Count < 400) pics.Add((Bitmap)bmp.Clone()); } };
+        Func<string, int, string> go = delegate (string word, int sec)
+        {
+            return AutoPress.MacroWordRun(word, sec, delegate { return false; }, delegate (Point q) { return false; }, "front",
+                delegate (Rectangle r) { w.BeginInvoke((Action)delegate { if (!FindFx.Found(r, word)) fallback++; }); }, false, delegate { return handle; });
+        };
+
+        // 1) 켜짐: 찾아서 누름 → 빛이 훑고(창 폭 띠) · 찾은 표시 · 체크 · 제 시간에 사라짐
+        Store.SetBool("움직임.find", true); Store.SetBool("움직임.전체", true);
+        frames.Clear(); pics.Clear();
+        var sw = System.Diagnostics.Stopwatch.StartNew(); string seenMode = ""; bool sawFound = false;
+        var watch = new Thread(delegate () { while (sw.ElapsedMilliseconds < 3500) { string m = ""; try { m = OnUi(delegate { return FindFx.Mode; }); } catch { } if (m == "found") sawFound = true; Thread.Sleep(30); } }) { IsBackground = true };
+        watch.Start();
+        string s1 = go("결재 올리기", 3);
+        Check(s1.StartsWith("✅") && WaitFor(delegate { return hit == 1; }, 2000), "켬: 글자를 찾아서 누름 (" + s1 + " · 누름 " + hit + ")");
+        int wide; lock (gate) wide = frames.Count(r => r.Width >= form.Width - 4 && r.Height <= 120);
+        Check(wide >= 3, "켬: 빛줄기가 창 폭으로 훑음(띠 " + wide + "장)");
+        Check(fallback == 0, "켬: 예전 빨간 '여기 누름' 테두리 대신 새 표시를 씀");
+        Check(WaitFor(delegate { return sawFound; }, 1500), "켬: 찾은 글자 표시(found) 단계가 있었음");
+        int small; lock (gate) small = frames.Count(r => r.Width < form.Width && r.Width >= 40 && r.Height >= 30);
+        Check(small >= 5, "켬: 찾은 글자 둘레 테두리·밑줄 그림 " + small + "장");
+        Check(WaitFor(delegate { return OnUi(delegate { return FindFx.Mode == "" && !FindFx.Active; }); }, 3500), "켬: 시간이 지나면 표시가 사라지고 타이머도 멈춤(쉴 때 0)");
+        // 그림 저장(눈으로 확인용)
+        lock (gate)
+        {
+            int k = 0;
+            foreach (Bitmap pic in pics) { if (pic.Width < form.Width && pic.Width >= 100 && k++ == 12) { pic.Save(Path.Combine(outDir, "fx_c_found.png")); break; } }
+        }
+
+        // 2) 못 찾음: 시계 이름표(miss) → 끝나면 걷음. 시계 동안에도 매크로 쪽 시간은 그대로(3초 안에 끝남)
+        frames.Clear(); pics.Clear();
+        bool sawMiss = false; sw.Restart();
+        var watch2 = new Thread(delegate () { while (sw.ElapsedMilliseconds < 4500) { string m = ""; try { m = OnUi(delegate { return FindFx.Mode; }); } catch { } if (m == "miss") sawMiss = true; Thread.Sleep(30); } }) { IsBackground = true };
+        watch2.Start();
+        string s2 = go("없는글자", 2); long took = sw.ElapsedMilliseconds;
+        Check(s2.StartsWith("⏱") && took >= 1800 && took < 4000, "못 찾으면 2초 기다렸다 건너뜀 (" + took + "ms)");
+        Check(sawMiss, "켬: 못 찾는 동안 '다시 찾는 중' 시계(miss) 단계가 있었음");
+        Check(WaitFor(delegate { return OnUi(delegate { return FindFx.Mode == "" && !FindFx.Active; }); }, 1500), "끝나면 시계·빛이 걷힘");
+        lock (gate)
+        {
+            Bitmap last = null; foreach (Bitmap pic in pics) if (pic.Width < form.Width && pic.Width > 150 && pic.Height < 60) last = pic;
+            Check(last != null, "시계 이름표 그림이 그려짐");
+            if (last != null) last.Save(Path.Combine(outDir, "fx_c_miss.png"));
+        }
+
+        // 3) 끔: 예전과 같음 — 새 그림 0장 · 예전 표시(Found=false → 빨간 테두리) 사용
+        Store.SetBool("움직임.find", false);
+        frames.Clear(); fallback = 0; hit = 0;
+        string s3 = go("결재 올리기", 3);
+        Check(s3.StartsWith("✅") && WaitFor(delegate { return hit == 1; }, 2000), "끔: 그래도 찾아서 누름 (" + s3 + ")");
+        Thread.Sleep(300);
+        int drawn; lock (gate) drawn = frames.Count;
+        Check(drawn == 0 && WaitFor(delegate { return fallback == 1; }, 1500), "끔: 새 효과 그림 0장 · 예전 '여기 누름' 표시로 돌아감 (그림 " + drawn + "장 · 예전표시 " + fallback + ")");
+        string s4 = go("없는글자", 1); Thread.Sleep(200);
+        lock (gate) drawn = frames.Count;
+        Check(s4.StartsWith("⏱") && drawn == 0, "끔: 못 찾아도 시계 없음 (그림 " + drawn + "장)");
+        Store.SetBool("움직임.find", true); Store.SetBool("움직임.전체", false);
+        frames.Clear(); go("없는글자", 1); Thread.Sleep(200);
+        lock (gate) drawn = frames.Count;
+        Check(drawn == 0, "'모든 움직임' 끔: 효과 없음 (그림 " + drawn + "장)");
+        Store.SetBool("움직임.전체", true);
+
+        // 4) 효과 창이 떠 있는 동안에도 누름이 막히지 않음
+        hit = 0; frames.Clear();
+        var t = new Thread(delegate () { go("없는글자", 2); }) { IsBackground = true }; t.Start();
+        Thread.Sleep(900);   // 시계가 떠 있는 때
+        Point at = OnUi(delegate { var r = b.RectangleToScreen(new Rectangle(Point.Empty, b.Size)); return new Point(r.X + r.Width / 2, r.Y + r.Height / 2); });
+        Check(AutoPress.OnTop(handle, at), "효과 창이 떠 있어도 그 자리는 아래 창이 받음(마우스 통과)");
+        t.Join(4000);
+        // 5) 찾는 도중에 설정에서 끄면(점검 반영): 이미 뜬 '다시 찾는 중' 시계가 바로 걷힘
+        var t2 = new Thread(delegate () { go("없는글자", 4); }) { IsBackground = true }; t2.Start();
+        Check(WaitFor(delegate { return OnUi(delegate { return FindFx.Mode == "miss"; }); }, 2500), "도중 끄기: 시계가 떠 있음");
+        Store.SetBool("움직임.find", false);
+        Check(WaitFor(delegate { return OnUi(delegate { return FindFx.Mode == "" && !FindFx.Active; }); }, 600), "도중 끄기: 끄자마자 시계가 걷히고 타이머가 멈춤");
+        t2.Join(6000);
+        Store.SetBool("움직임.find", true);
+        FxLayer.Peek = null;
+        AutoPress.FrontHandle = front;
+        OnUi(delegate { w.Close(); return true; });
+    }
+
     static void Work()
     {
         var notes = new List<string>(); var macros = new List<string>();
@@ -250,6 +416,9 @@ internal static class AutoPressTests
         AutoPress.Changed = delegate { };
         AutoPress.RunMacro = delegate (int slot, IntPtr h) { lock (macros) macros.Add(slot + "|" + h); return null; };
         Point cur0; GetCursorPos(out cur0);
+        WordArea();
+        WordShow();
+        FindFxTest();
 
         var r1 = Rule("가짜 업무창", "확인");
         string s1 = Run(r1);
@@ -439,7 +608,7 @@ internal static class AutoPressTests
         {
             var r = new AutoPressRule { Name = "작업 끝 ‘확인’", WinKey = "업무 프로그램", Proc = "work", Text = "확인", Once = false, GapSec = 60, EndAt = DateTime.Now.AddHours(3), Count = 4, LastAt = DateTime.Now.AddMinutes(-3) };
             AutoPress.Put(r);
-            AutoPress.Put(new AutoPressRule { Name = "설치 다음", WinKey = "설치 마법사", Find = AutoPressRule.FindWord, Text = "다음", ElseMode = 2, ElseText = "확인", ElseWait = 5 });
+            AutoPress.Put(new AutoPressRule { Name = "다음 버튼", WinKey = "문서 창", Find = AutoPressRule.FindWord, Text = "다음", ElseMode = 2, ElseText = "확인", ElseWait = 5 });
             Console.WriteLine("·목록 창 만들기"); Console.Out.Flush();
             using (var f = new AutoPressForm(delegate { return new string[10]; }))
             {
@@ -470,7 +639,7 @@ internal static class AutoPressTests
                 var b5 = r.Copy(); b5.ElseMode = 2; b5.ElseText = "건너뛰기";
                 Check(e.Check(b2) != null && e.Check(b3) != null && e.Check(b4) != null && e.Check(b5) == null, "고치기 창: 아니면 쪽 ‘삭제’·빈 칸·같은 단어는 거절 · ‘건너뛰기’는 통과");
             }
-            var w = new AutoPressRule { Name = "다음 단추", WinKey = "설치 마법사", Find = AutoPressRule.FindWord, Text = "다음", ElseMode = 2, ElseText = "확인", ElseWait = 5 };
+            var w = new AutoPressRule { Name = "다음 누르기", WinKey = "문서 창", Find = AutoPressRule.FindWord, Text = "다음", ElseMode = 2, ElseText = "확인", ElseWait = 5 };
             int asked = 0; bool answer = false;
             AutoPressEditForm.ConfirmReal = delegate { asked++; return answer; };
             using (var e = new AutoPressEditForm(w, null, new string[10]))

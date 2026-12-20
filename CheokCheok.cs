@@ -20,7 +20,6 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("CheokCheok Helper")]
 [assembly: System.Reflection.AssemblyProduct("CheokCheok Helper")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
 
 namespace CheokCheok
 {
@@ -72,6 +71,7 @@ namespace CheokCheok
         {
             Directory.CreateDirectory(Dir);
             settings.Clear();
+            SettingsDraft.ForgetAll();
             foreach (string line in ReadLines("settings.txt"))
             {
                 int i = line.IndexOf('=');
@@ -152,6 +152,7 @@ namespace CheokCheok
             foreach (var value in values) updated[value.Key] = value.Value;
             WriteStrict("settings.txt", updated.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + kv.Value));
             settings = updated;
+            SettingsDraft.ForgetAll();
         }
 
         internal static void ApplyFileSet(IDictionary<string, IEnumerable<string>> files)
@@ -192,16 +193,24 @@ namespace CheokCheok
             return settings.TryGetValue(key, out v) ? v : def;
         }
         public static bool GetBool(string key, bool def) { return Get(key, def ? "1" : "0") == "1"; }
-        public static void Set(string key, string val) { settings[key] = val ?? ""; SaveSettings(); }
+        public static void Set(string key, string val) { Noting(key); settings[key] = val ?? ""; SaveSettings(); }
         public static void SetBool(string key, bool val) { Set(key, val ? "1" : "0"); }
+        // 여러 값을 한 번에 저장(자동 보관본도 한 개만 생겨요)
+        internal static void SetMany(IDictionary<string, string> values) { foreach (var v in values) { Noting(v.Key); settings[v.Key] = v.Value; } SaveSettings(); }
         // 저장된 값을 지워 '처음 값'으로 돌림(나중에 생긴 단축키는 빈 키일 때만 기본값을 쓰므로 값을 적어 두지 않아요)
-        public static void Remove(string key) { if (settings.Remove(key)) SaveSettings(); }
+        public static void Remove(string key) { if (!settings.ContainsKey(key)) return; Noting(key); settings.Remove(key); SaveSettings(); }
+        static void Noting(string key) { string now; SettingsDraft.Note(key, settings.TryGetValue(key, out now) ? now : null); }
+        // 설정 창의 [저장]·[취소]용: 파일에 지금 상태 쓰기 / 값 되돌리기(null = 없던 값)
+        internal static void Flush() { SaveSettings(); }
+        internal static void Restore(string key, string value) { if (value == null) settings.Remove(key); else settings[key] = value; }
+        // [저장] 안 한 값은 빼고 봄(파일을 지우는 정리에 써요)
+        internal static string Saved(string key, string def) { string v; return SettingsDraft.OnDisk(settings).TryGetValue(key, out v) ? v : def; }
         public static bool Has(string key) { return settings.ContainsKey(key); }
         static void SaveSettings()
         {
             List<string> lines = new List<string>();
             lines.Add("# 척척 도우미 설정 (프로그램 안 '설정'에서 바꾸는 걸 추천해요)");
-            foreach (KeyValuePair<string, string> kv in settings.OrderBy(k => k.Key)) lines.Add(kv.Key + "=" + kv.Value);
+            foreach (KeyValuePair<string, string> kv in SettingsDraft.OnDisk(settings).OrderBy(k => k.Key)) lines.Add(kv.Key + "=" + kv.Value);
             WriteLines("settings.txt", lines);
         }
 
@@ -440,7 +449,7 @@ namespace CheokCheok
         public static void Run(RunItem it)
         {
             string t = it.Target.Trim().Trim('"');
-            if (t.Length == 0) { Toast.Show("이 자리는 비어 있어요. '내 목록 > 빠른 실행'에서 넣어 주세요."); return; }
+            if (t.Length == 0) { Toast.Show("이 자리는 비어 있어요. '내 목록 > 빠른 실행'에서 넣어 주세요."); FailShake.Raise("단축키가 안 됐어요 · 빈 자리예요"); return; }
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(t);
@@ -451,6 +460,7 @@ namespace CheokCheok
             catch (Exception e)
             {
                 Toast.Show("열지 못했어요: " + RunBook.Display(it) + "\n(" + e.Message + ")");
+                FailShake.Raise("단축키가 안 됐어요 · 열지 못했어요");
             }
         }
     }
@@ -481,12 +491,15 @@ namespace CheokCheok
                 Items.Add(a);
             }
         }
-        public void Save()
+        internal bool Held;   // 설정 창에서 고치는 중: [저장] 전에는 파일에 안 써요
+        public void Save() { if (!Held) WriteNow(); }
+        internal void WriteNow() { Store.WriteLines("알리미.txt", Lines()); }
+        internal List<string> Lines()
         {
             List<string> lines = new List<string>();
             lines.Add("# 알리미 (켜기<탭>시각<탭>반복<탭>내용)");
             foreach (Alarm a in Items) lines.Add((a.On ? "1" : "0") + "\t" + a.Time + "\t" + a.Repeat + "\t" + Store.Escape(a.Message));
-            Store.WriteLines("알리미.txt", lines);
+            return lines;
         }
         public static bool TryTime(string s, out int h, out int m)
         {
@@ -521,7 +534,7 @@ namespace CheokCheok
         {
             get
             {
-                return Id == "macro_again" || Id == "phrase_save";
+                return Id == "macro_again" || Id == "phrase_save" || Id == "hangul_fix" || Id == "symbol_pick" || Id == "win_side" || Id == "paste_plain" || Id == "quick_wheel" || Id == "magnifier";
             }
         }
         // 양보 계산 없이 본 값(서로를 보다가 끝없이 도는 것 막기)
@@ -578,6 +591,7 @@ namespace CheokCheok
             new HotkeyDef("win_dim", "현재 창 반투명", "Ctrl+Alt+F7", false),
             new HotkeyDef("win_monitor", "현재 창 다음 모니터로", "Ctrl+Alt+F11", false),
             new HotkeyDef("win_layout", "창 배치 되돌리기", "Ctrl+Alt+L", false),
+            new HotkeyDef("win_side", "두 창 나란히 놓기", "Ctrl+Alt+W", false),
             new HotkeyDef("quick_memo", "빠른 메모", "Ctrl+Alt+N", false),
             new HotkeyDef("text_tools", "선택한 글 바꾸기", "Ctrl+Alt+E", false),
             new HotkeyDef("phrase_search", "저장한 문장 찾기", "Ctrl+Alt+F", false),
@@ -586,9 +600,28 @@ namespace CheokCheok
             new HotkeyDef("unit_convert", "숫자 단위 바꾸기", "Ctrl+Alt+U", false),
             new HotkeyDef("date_calc", "날짜 계산기 열기", "Ctrl+Alt+Y", false),
             new HotkeyDef("template_fill", "공문·내역서 틀 넣기", "Ctrl+Alt+J", false),
+            new HotkeyDef("hangul_fix", "한/영 잘못 친 글 바로잡기", "Ctrl+Alt+K", false),
+            new HotkeyDef("symbol_pick", "특수기호 판 열기·닫기", "Ctrl+Alt+Q", false),
+            new HotkeyDef("paste_plain", "서식 떼고 붙여넣기", "Ctrl+Alt+Shift+V", false),
             new HotkeyDef("macro_again", "마지막 매크로 한 번 더", "Ctrl+Alt+Shift+M", false),
+            new HotkeyDef("quick_wheel", "원형 퀵 휠 열기", "Ctrl+Alt+Z", false),
+            new HotkeyDef("smart_clip", "스마트 클립보드 열기", "Win+V", false),
+            new HotkeyDef("magnifier", "돋보기 (누르는 동안 2배)", "Ctrl+Alt+B", false),
         };
         public static HotkeyDef ById(string id) { foreach (HotkeyDef d in All) if (d.Id == id) return d; return null; }
+        // 단축키 모음에서 기능별로 묶어 보여 줄 때의 칸 이름(순서도 이 순서)
+        public static readonly string[] GroupNames = { "문장 · 빠른 실행", "화면 캡처 · 표시", "글 넣기 · 계산", "매크로", "창 다루기", "도우미" };
+        public static string GroupOf(string id)
+        {
+            switch (id)
+            {
+                case "phrase_pick": case "phrase_A": case "phrase_B": case "phrase_search": case "run_pick": case "run_A": return GroupNames[0];
+                case "capture": case "capture_clip": case "capture_pin": case "capture_ocr": case "capture_long": case "highlight": case "mouse_coords": case "magnifier": return GroupNames[1];
+                case "date": case "datetime": case "money": case "paste_plain": case "smart_clip": case "text_tools": case "unit_convert": case "date_calc": case "template_fill": case "quick_memo": return GroupNames[2];
+                case "win_top": case "win_dim": case "win_monitor": case "win_layout": case "win_side": return GroupNames[4];
+                default: return id.StartsWith("macro_", StringComparison.Ordinal) ? GroupNames[3] : GroupNames[5];
+            }
+        }
         // 처음 값으로: 보통 키는 기본값을 적고, 나중에 생긴 키는 적힌 값을 지워요(그래야 다른 데 쓰는 키에 양보해요)
         public static void ResetOne(HotkeyDef d)
         {
@@ -624,6 +657,7 @@ namespace CheokCheok
                 else if (u == "win") mods |= Native.MOD_WIN;
                 else if (t.Length == 1 && char.IsDigit(t[0])) key = Keys.D0 + (t[0] - '0');
                 else if (t == "/") key = Keys.OemQuestion;
+                else if (u == "esc") key = Keys.Escape;
                 else
                 {
                     try { key = (Keys)Enum.Parse(typeof(Keys), t, true); } catch { return false; }
@@ -766,6 +800,7 @@ namespace CheokCheok
                 try { Clipboard.SetDataObject(s, true, 3, 50); return true; } catch { Thread.Sleep(50); }
             }
             Toast.Show("클립보드를 다른 프로그램이 쓰고 있어서 넣지 못했어요. 다시 눌러 주세요.");
+            FailShake.Raise("단축키가 안 됐어요 · 클립보드가 바빠요");
             return false;
         }
 
@@ -779,13 +814,15 @@ namespace CheokCheok
         }
 
         static System.Windows.Forms.Timer restoreTimer;
+        static string pendingOld;   // 되돌릴 차례를 기다리는 '처음 클립보드' (연달아 붙여 넣을 때 지키려고)
 
         public static void Paste(string text)
         {
-            if (string.IsNullOrEmpty(text)) { Toast.Show("이 자리는 비어 있어요. 설정 > 자주 쓰는 문장에서 넣어 주세요."); return; }
+            if (string.IsNullOrEmpty(text)) { Toast.Show("이 자리는 비어 있어요. 설정 > 자주 쓰는 문장에서 넣어 주세요."); FailShake.Raise("단축키가 안 됐어요 · 빈 자리예요"); return; }
             WaitKeysUp();
             bool restore = Store.GetBool("클립보드되돌리기", true);
-            string old = restore ? GetClipText() : null;
+            string old = restoreTimer != null ? pendingOld : (restore ? GetClipText() : null);
+            pendingOld = old;
             if (!SetClip(text)) return;
             Combo(0x56); // V
             if (old != null)
@@ -895,9 +932,23 @@ namespace CheokCheok
 
         public static string Make(long n)
         {
+            return Make(n, Store.GetBool("금액일붙이기", false));
+        }
+
+        public static string Make(long n, bool withIl)
+        {
             string fmt = Store.Get("금액모양", "금{숫자}원(금{한글}원)");
-            string h = Hangul(n, Store.GetBool("금액일붙이기", false));
+            string h = Hangul(n, withIl);
             return fmt.Replace("{숫자}", n.ToString("#,0", CultureInfo.InvariantCulture)).Replace("{한글}", h);
+        }
+
+        // 금액 넣기(숫자를 골라 바꾸거나 숫자 넣는 창)에서 '일백·일천·일원'처럼 '일'을 자동으로 붙일지 (처음엔 켜짐)
+        public static bool AutoIl { get { return Store.GetBool("금액넣기일자동", true); } }
+
+        // 금액 넣기 전용: 자동 켜짐이면 '일'을 붙이고, 꺼졌으면 예전처럼 '금액일붙이기' 설정을 따름
+        public static string MakeForInput(long n)
+        {
+            return AutoIl ? Make(n, true) : Make(n);
         }
     }
 
@@ -912,16 +963,90 @@ namespace CheokCheok
         Rectangle thumbRect;
 
         // 캡처 미리보기: 찍은 그림을 작게 보여 줌 (그림은 토스트가 닫힐 때 정리)
-        public static void ShowImage(string text, Image img, Action onClick, bool done = true)
+        public static void ShowImage(string text, Image img, Action onClick, bool done = true, string file = null)
         {
             try
             {
-                if (current != null && !current.IsDisposed) current.Close();
-                current = new Toast(text, onClick, img, done);
+                Retire();
+                current = new Toast(text, onClick, img, done, file);
                 current.Show();
             }
             catch (Exception e) { Store.Log("toast " + e.Message); }
         }
+
+        // 효과 X: 캡처를 파일로 저장했을 때 · 알림 아래에 파일 이름·위치·[폴더 열기]가 있는 줄(문서 아이콘 모서리가 펴짐)
+        public static void Saved(string text, string file, Image img = null, Action onClick = null)
+        {
+            try
+            {
+                Retire();
+                current = new Toast(text, onClick, img, true, file);
+                current.Show();
+            }
+            catch (Exception e) { Store.Log("toast " + e.Message); }
+        }
+        internal static Toast Current { get { return current != null && !current.IsDisposed ? current : null; } }   // 점검용
+        internal static Action<string> OpenForTest;   // 시험이 진짜 탐색기를 열지 않게
+
+        // 항목 822 · 말풍선 퐁: 처음 뜰 때만 96%→103%→100% + 투명→불투명(0.15초) · 기준점은 꼬리 쪽(아래 오른쪽 모서리)
+        // 이미 말풍선이 떠 있는 중에 새 글이 오면(연달아·같은 말풍선 다시) 퐁 없이 글만 바뀐 새 말풍선이 바로 보여요
+        internal const int PongMs = 150;
+        internal const float PongMax = 1.03f;
+        internal static float PongScale(float t)
+        {
+            if (t <= 0f) return 0.96f;
+            if (t >= 1f) return 1f;
+            const float peak = 0.6f;   // 0.09초에 103%
+            if (t < peak) { float u = t / peak; return 0.96f + (PongMax - 0.96f) * (float)Math.Sin(u * Math.PI / 2); }
+            float v = (t - peak) / (1f - peak);
+            return PongMax - (PongMax - 1f) * (0.5f - 0.5f * (float)Math.Cos(v * Math.PI));
+        }
+        internal static float PongAlpha(float t) { return t <= 0f ? 0f : t >= 1f ? 1f : t; }
+        static bool followNext;   // 방금 닫은 말풍선이 떠 있었으면 다음 말풍선은 퐁 없이
+        static void Retire()
+        {
+            followNext = current != null && !current.IsDisposed && current.Visible;
+            if (current != null && !current.IsDisposed) current.Close();
+        }
+        Size fullSize; int homeX; bool pongOn; long pongT0; System.Windows.Forms.Timer pongTick;
+        internal bool HadPong { get { return pongOn; } }
+        internal bool PongRunning { get { return pongTick != null && pongTick.Enabled; } }
+        internal Size FullSize { get { return fullSize; } }
+        void ApplyPong(float t)
+        {
+            float s = PongScale(t);
+            int w = (int)Math.Floor(fullSize.Width * s + 0.0001f), h = (int)Math.Floor(fullSize.Height * s + 0.0001f);
+            int right = homeX + fullSize.Width, bottom = home + fullSize.Height;
+            SetBounds(right - w, bottom - h, w, h);
+            Opacity = 0.995 * PongAlpha(t);
+        }
+        void StartPong()
+        {
+            pongT0 = Stopwatch.GetTimestamp();
+            pongTick = new System.Windows.Forms.Timer { Interval = 12 };
+            pongTick.Tick += delegate
+            {
+                double ms = (Stopwatch.GetTimestamp() - pongT0) * 1000.0 / Stopwatch.Frequency;
+                if (IsDisposed) { pongTick.Stop(); return; }
+                if (ms >= PongMs) { pongTick.Stop(); ApplyPong(1f); Invalidate(); return; }
+                ApplyPong((float)(ms / PongMs)); Invalidate();
+            };
+            pongTick.Start();
+        }
+
+        // 효과 S: 창을 '항상 위'로 고정했을 때 · 글 앞에 작은 핀이 위에서 내려앉아요(끄면·못 쓰면 평범한 알림)
+        public static void Pinned(string text)
+        {
+            try
+            {
+                Retire();
+                if (IslandToastFx.TryShow(text, null, false, true)) return;
+                current = new Toast(text, null, null, false, null, Anim.Can("pin"));
+                current.Show();
+            }
+            catch (Exception e) { Store.Log("toast " + e.Message); }
+        }
+        internal float Pin { get { return pin; } }   // 점검용
 
         public static void Show(string text) { Show(text, null); }
         // 저장·복사·캡처가 잘 끝났을 때: 글 앞에 체크가 그려지는 알림
@@ -931,70 +1056,168 @@ namespace CheokCheok
         {
             try
             {
-                if (current != null && !current.IsDisposed) current.Close();
-                current = new Toast(text, onClick, null, done);
+                Retire();
+                if (IslandToastFx.TryShow(text, onClick, done, false)) return;
+                current = new Toast(text, onClick, null, done, null);
                 current.Show();
             }
             catch (Exception e) { Store.Log("toast " + e.Message); }
         }
 
         float check = -1f;     // 체크 진행(-1 = 체크 없는 알림)
+        float pin = -1f;       // 효과 S 핀 진행(-1 = 핀 없는 알림)
         int side, home;        // 체크 한 변 · 다 올라온 위치
-        Toast(string text, Action click, Image img, bool done)
+        string savedFile; Rectangle fileRow, openRect; float fold = 1f;   // 효과 X
+        System.Windows.Forms.Timer foldTick; long foldT0; int foldTotal; ToolTip fileTip;
+        internal string SavedFile { get { return savedFile; } }
+        internal Rectangle OpenRect { get { return openRect; } }
+        internal Rectangle FileRow { get { return fileRow; } }
+        internal float Fold { get { return fold; } }
+        internal bool FoldTimerOn { get { return foldTick != null && foldTick.Enabled; } }
+        int[] seams; int seamH; float seamT = 1f;   // 9차 · 이어붙인 자리 빛(긴 화면 캡처 미리보기에만)
+        internal float SeamProgress { get { return seamT; } }
+        internal int SeamCount { get { return seams == null ? 0 : seams.Length; } }
+        Toast(string text, Action click, Image img, bool done, string file, bool pinned = false)
         {
-            this.text = text; onClick = click; thumb = img; check = done ? 0f : -1f;
+            this.text = text; onClick = click; thumb = img; check = done ? 0f : -1f; savedFile = file; pin = pinned ? 0f : -1f;
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true;
             StartPosition = FormStartPosition.Manual; BackColor = Theme.Header; DoubleBuffered = true;
             Font = Theme.Font(10f);
             Size sz;
             using (Graphics g = CreateGraphics()) sz = TextRenderer.MeasureText(g, text, Font, new Size(420, 400), TextFormatFlags.WordBreak);
-            side = done ? Math.Max(16, Font.Height) : 0;
-            Size = new Size(Math.Max(220, sz.Width + 40 + (done ? side + 8 : 0)), sz.Height + 30);
+            side = done || pinned ? Math.Max(16, Font.Height) : 0;
+            Size = new Size(Math.Max(220, sz.Width + 40 + (done || pinned ? side + 8 : 0)), sz.Height + 30);
             if (thumb != null)
             {
                 float sc = Math.Min(1f, Math.Min(260f / thumb.Width, 160f / thumb.Height));
                 int tw = Math.Max(1, (int)(thumb.Width * sc)), th = Math.Max(1, (int)(thumb.Height * sc));
                 thumbRect = new Rectangle(18, 14, tw, th);
                 Size = new Size(Math.Max(Width, tw + 36), th + sz.Height + 44);
+                if (SeamGlow.PendingSeams != null && SeamGlow.PendingHeight == thumb.Height) { seams = SeamGlow.PendingSeams; seamH = thumb.Height; }
+                SeamGlow.PendingSeams = null;
+            }
+            if (savedFile != null)
+            {
+                int rowH = 54;
+                Size = new Size(Math.Max(Width, 420), Height + rowH + 12);
+                fileRow = new Rectangle(14, Height - rowH - 10, Width - 28, rowH);
+                openRect = new Rectangle(fileRow.Right - 104, fileRow.Y + (rowH - 30) / 2, 94, 30);
             }
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             home = wa.Bottom - Height - 16;
             Location = new Point(wa.Right - Width - 16, home);
-            if (Anim.Can("open")) { Opacity = 0; Top = home + 6; }
-            life.Interval = thumb != null ? 4500 : (onClick != null ? 6000 : 2800);
+            fullSize = Size; homeX = Left;
+            pongOn = !followNext && Anim.Can("open"); followNext = false;   // 항목 822 · 연달아 뜨는 말풍선은 퐁 없이 바로
+            if (pongOn) { Opacity = 0; ApplyPong(0f); }
+            life.Interval = savedFile != null ? 7000 : thumb != null ? 4500 : (onClick != null ? 6000 : 2800);
             // 1 로 두면 겹친 창 모양이 바뀌며 깜빡일 수 있어 0.995 까지만
             life.Tick += delegate { life.Stop(); Anim.Run(this, "open", 150, t => { if (Anim.Can("open")) { Opacity = 0.995 * (1 - t); Top = home + (int)(6 * t); } }, Close); };
             life.Start();
-            MouseClick += delegate { Close(); if (onClick != null) onClick(); };
+            MouseClick += delegate(object s, MouseEventArgs me) { ClickAt(me.Location); };
             Cursor = onClick != null ? Cursors.Hand : Cursors.Default;
+            if (savedFile != null)
+            {
+                MouseMove += delegate(object s, MouseEventArgs me) { Cursor = openRect.Contains(me.Location) || onClick != null ? Cursors.Hand : Cursors.Default; };
+                fileTip = new ToolTip();
+                fileTip.SetToolTip(this, "저장한 파일: " + file + "\n오른쪽 [폴더 열기]를 누르면 그 파일이 있는 폴더가 열려요. 다른 곳을 누르면 알림이 닫혀요.");
+            }
+        }
+
+        // 효과 X: [폴더 열기]를 누르면 저장한 파일이 있는 폴더를 열고, 다른 곳을 누르면 예전처럼 알림만 닫아요(true = 폴더 열기)
+        internal bool ClickAt(Point p)
+        {
+            if (savedFile != null && openRect.Contains(p)) { string f = savedFile; Close(); OpenFolder(f); return true; }
+            Close(); if (onClick != null) onClick();
+            return false;
+        }
+        static void OpenFolder(string file)
+        {
+            if (OpenForTest != null) { OpenForTest(file); return; }
+            try { Process.Start("explorer.exe", "/select,\"" + file + "\""); } catch (Exception ex) { Store.Log("폴더 열기 " + ex.Message); }
+        }
+        void StartFold()
+        {
+            if (!Anim.Can("filesave")) { fold = 1f; return; }   // 끄면 모서리는 처음부터 펴진 채
+            fold = 0f; foldTotal = Fx.Ms(FileFoldFx.Ms); foldT0 = Stopwatch.GetTimestamp();
+            foldTick = new System.Windows.Forms.Timer { Interval = 16 };
+            foldTick.Tick += delegate
+            {
+                double e = (Stopwatch.GetTimestamp() - foldT0) * 1000.0 / Stopwatch.Frequency;
+                if (e >= foldTotal || !Motion.On("filesave") || IsDisposed) { fold = 1f; foldTick.Stop(); }
+                else fold = Fx.Ease((float)(e / foldTotal));
+                Invalidate(fileRow);
+            };
+            foldTick.Start();
         }
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            if (Opacity < 0.995) Anim.Run(this, "open", 200, t => { Opacity = 0.995 * t; Top = home + (int)(6 * (1 - t)); });
+            if (pongOn) StartPong();
             if (check >= 0f) Anim.Run(this, "done", 240, t => { check = t; Invalidate(); });
+            if (pin >= 0f) Anim.Run(this, "pin", PinFx.Ms, t => { pin = t; Invalidate(); });
+            if (savedFile != null) StartFold();
+            if (seams != null) { seamT = 0f; Anim.Run(this, "seamglow", SeamGlow.Ms, t => { seamT = t; Invalidate(thumbRect); }); }   // 9차 · 이어붙인 자리에 가는 선이 한 번 빛나요
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
         {
             get { CreateParams cp = base.CreateParams; cp.ExStyle |= Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST | Native.WS_EX_NOACTIVATE; return cp; }
         }
+        void DrawFile(Graphics g)
+        {
+            Color rowBack = PhoneUi.Look.Mix(Theme.Header, Color.White, 0.14);
+            PhoneUi.Look.FillRound(g, rowBack, fileRow, 10);
+            FileFoldFx.Draw(g, new RectangleF(fileRow.X + 14, fileRow.Y + (fileRow.Height - 30) / 2f, 22, 30), fold, Color.White);
+            int tx = fileRow.X + 48, tw = openRect.Left - tx - 8;
+            using (Font bold = Theme.Bold(9.5f), small = Theme.Font(8.5f))
+            {
+                TextRenderer.DrawText(g, Path.GetFileName(savedFile), bold, new Rectangle(tx, fileRow.Y + 7, tw, 20), Color.White,
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Left);
+                TextRenderer.DrawText(g, Path.GetDirectoryName(savedFile), small, new Rectangle(tx, fileRow.Y + 28, tw, 18), Color.FromArgb(222, 232, 238),
+                    TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Left);
+            }
+            PhoneUi.Look.FillRound(g, Color.White, openRect, 8);
+            using (Font bold = Theme.Bold(9.5f))
+                TextRenderer.DrawText(g, "폴더 열기", bold, openRect, Theme.Header, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.FillRectangle(new SolidBrush(Theme.Accent), 0, 0, 5, Height);
+            if (pongOn && (Width != fullSize.Width || Height != fullSize.Height))   // 퐁 도중: 완성 그림을 만들어 지금 크기로 줄여·늘려 그려요(글이 잘리지 않게)
+            {
+                using (var bmp = new Bitmap(Math.Max(1, fullSize.Width), Math.Max(1, fullSize.Height)))
+                {
+                    using (Graphics bg = Graphics.FromImage(bmp)) { bg.Clear(BackColor); PaintAll(bg); }
+                    e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    using (var ia = new System.Drawing.Imaging.ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        e.Graphics.DrawImage(bmp, new Rectangle(0, 0, Width, Height), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
+                return;
+            }
+            PaintAll(e.Graphics);
+        }
+        void PaintAll(Graphics g)
+        {
+            int Width = fullSize.Width, Height = fullSize.Height;
+            using (var accent = new SolidBrush(Theme.Accent)) g.FillRectangle(accent, 0, 0, 5, Height);   // 효과 S 점검: 프레임마다 새 붓이 쌓이지 않게 바로 치워요
             int ty = 15;
             if (thumb != null)
             {
-                e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                e.Graphics.DrawImage(thumb, thumbRect);
-                using (Pen p = new Pen(Color.FromArgb(90, 255, 255, 255))) e.Graphics.DrawRectangle(p, thumbRect);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(thumb, thumbRect);
+                using (Pen p = new Pen(Color.FromArgb(90, 255, 255, 255))) g.DrawRectangle(p, thumbRect);
+                if (seams != null && seamT < 1f) SeamGlow.Draw(g, thumbRect, seams, seamH, seamT);   // 9차 · 이어붙인 자리 빛(미리보기에만 · 저장 그림엔 없음)
                 ty = thumbRect.Bottom + 10;
             }
             int tx = 18;
-            if (check >= 0f) { Anim.DrawCheck(e.Graphics, Color.White, 16, ty, side, check); tx = 16 + side + 8; }
-            TextRenderer.DrawText(e.Graphics, text, Font, new Rectangle(tx, ty, Width - tx - 12, Height - ty - 5), Color.White, TextFormatFlags.WordBreak);
+            if (check >= 0f) { Anim.DrawCheck(g, Color.White, 16, ty, side, check); tx = 16 + side + 8; }
+            else if (pin >= 0f) { PinFx.Draw(g, Color.White, 16, ty, side, pin); tx = 16 + side + 8; }
+            TextRenderer.DrawText(g, text, Font, new Rectangle(tx, ty, Width - tx - 12, (savedFile != null ? fileRow.Y : Height) - ty - 5), Color.White, TextFormatFlags.WordBreak);
+            if (savedFile != null) DrawFile(g);
         }
-        protected override void Dispose(bool d) { if (d) { life.Dispose(); if (thumb != null) thumb.Dispose(); } base.Dispose(d); }
+        protected override void Dispose(bool d) { if (d) { life.Dispose(); if (pongTick != null) pongTick.Dispose(); if (foldTick != null) foldTick.Dispose(); if (fileTip != null) fileTip.Dispose(); if (thumb != null) thumb.Dispose(); } base.Dispose(d); }
     }
 
     // ───────────────────────── '복사됨' 작은 표시 ─────────────────────────
@@ -1048,7 +1271,7 @@ namespace CheokCheok
         protected override void Dispose(bool d) { if (d) life.Dispose(); base.Dispose(d); }
     }
 
-    // ───────── 부드럽게(11/29 사용자 의견) ─────────
+    // ───────── 부드럽게 ─────────
     // 목록 화면을 만든 뒤 한 번 훑어서: 버튼은 C안 둥근 단색 · 입력칸·목록은 바탕에 녹는 색 · 표 머리와 표 안 버튼도 둥글고 연하게.
     // 밝게/어둡게 모드 둘 다 같은 규칙(Theme 색)을 써요.
     public static class Soft
@@ -1092,6 +1315,9 @@ namespace CheokCheok
             };
             watch.Start();
         }
+
+        // 자기 모양을 직접 그리는 컨트롤(한 가족 틀 단추)은 덧칠하지 않아요
+        internal static void Keep(Control c) { if (done.Add(c)) c.Disposed += delegate { done.Remove(c); }; }
 
         // 창 하나에 한 번 스킨 입히기
         public static void Skin(Form f)
@@ -1227,7 +1453,7 @@ namespace CheokCheok
                 if (!e.Item.Selected) { e.DrawDefault = true; return; }
                 Color fill = lv.Focused ? PhoneUi.Look.Mix(Theme.Accent, Field, Theme.Dark ? 0.55 : 0.75) : Second;
                 using (var b = new SolidBrush(fill)) e.Graphics.FillRectangle(b, e.Bounds);
-                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, lv.Font, new Rectangle(e.Bounds.X + 4, e.Bounds.Y, e.Bounds.Width - 6, e.Bounds.Height), Theme.Ink,
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, lv.Font, new Rectangle(e.Bounds.X + 4, e.Bounds.Y, e.Bounds.Width - 6, e.Bounds.Height), e.Item.UseItemStyleForSubItems ? Theme.Ink : e.SubItem.ForeColor,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             };
         }
@@ -1326,13 +1552,15 @@ namespace CheokCheok
             b.FlatAppearance.BorderSize = 0;
             bool hover = false, down = false;
             float sheen = -1f;
+            BtnFx fx = new BtnFx();   // 12/19 올림 효과 4종(물결·들림·아이콘 통통·아래 줄)
             b.MouseEnter += delegate
             {
                 hover = true; b.Invalidate();
+                if (b.Enabled && BtnFx.Usable(b)) { fx.Enter(b); return; }   // 올림 효과가 켜져 있으면 빛 스침은 쓰지 않아요
                 PhoneUi.Kind? k = LookOf(b.Text, b.BackColor, b.ForeColor, PhoneUi.Look.ParentBack(b), false, false, true, SpecOf(b).Kind).Kind;
                 if (b.Enabled && (k == PhoneUi.Kind.Primary || k == PhoneUi.Kind.Normal || k == PhoneUi.Kind.Quiet)) Anim.Sheen(b, v => sheen = v);
             };
-            b.MouseLeave += delegate { hover = false; down = false; b.Invalidate(); };
+            b.MouseLeave += delegate { hover = false; down = false; b.Invalidate(); if (fx.Any) fx.Leave(b); };
             b.MouseDown += delegate { down = true; b.Invalidate(); };
             b.MouseUp += delegate { down = false; b.Invalidate(); };
             b.TextChanged += delegate { b.Invalidate(); };
@@ -1344,13 +1572,20 @@ namespace CheokCheok
                 ButtonLook look = LookOf(b.Text, b.BackColor, b.ForeColor, back, hover, down, b.Enabled, SpecOf(b).Kind);
                 bool on = look.Kind == PhoneUi.Kind.On;
                 bool white = look.Kind != PhoneUi.Kind.Normal && look.Kind != PhoneUi.Kind.Quiet;
+                if (BtnFx.Usable(b))
+                {
+                    ButtonLook lit = LookOf(b.Text, b.BackColor, b.ForeColor, back, true, down, b.Enabled, SpecOf(b).Kind);
+                    fx.Paint(e.Graphics, b, look, lit, back, IconOf(b), down && b.Enabled, on, white);
+                    return;
+                }
+                if (fx.Any) fx.Reset();
                 PhoneUi.CButton.Draw(e.Graphics, b.ClientSize, back, look.Fill, look.Ink, look.IconInk, b.Text, b.Font,
                     IconOf(b), down && b.Enabled, b.Focused, on, white, sheen, look.Kind == PhoneUi.Kind.Primary ? 60 : 40);
             };
         }
     }
 
-    // ───────── 둥근 입력칸(11/29 사용자 의견) ─────────
+    // ───────── 둥근 입력칸 ─────────
     // 글 칸 · 숫자 칸 · 고르기 칸을 둥근 판에 넣고, Windows 기본 테두리·화살표는 가리고 직접 그린 ▲▼ / ⌄ 를 씀.
     // 원래 칸(컨트롤)은 그대로 안에 있어 값 읽기·이벤트는 예전 코드 그대로 동작.
     public class RoundField : Panel
@@ -1508,11 +1743,11 @@ namespace CheokCheok
         }
     }
 
-    // 고르기 칸(ComboBox)을 감싸지 않고, Windows가 그린 뒤 그 위에 둥근 칸·글자·⌄를 통째로 다시 그림(11/29 새 방법)
+    // 고르기 칸(ComboBox)을 전 화면 일괄로 대시보드 스타일 둥근 선택 버튼 + 어두운/밝은 메뉴로 통일(12/19 개편)
     internal sealed class ComboPainter : NativeWindow
     {
         readonly ComboBox box;
-        bool hot;
+        bool hot, menuOpen;
         ComboPainter(ComboBox c)
         {
             box = c;
@@ -1527,10 +1762,65 @@ namespace CheokCheok
             c.DropDownClosed += delegate { c.Invalidate(); };
             c.EnabledChanged += delegate { c.Invalidate(); };
         }
-        public static void Attach(ComboBox c) { new ComboPainter(c); }
+        public static void Attach(ComboBox c)
+        {
+            if (c == null || c.Tag is ComboPainter) return;
+            var p = new ComboPainter(c);
+            if (c.Tag == null) c.Tag = p;
+        }
+
+        void ShowModernMenu()
+        {
+            if (!box.Enabled || box.Items.Count == 0 || menuOpen) return;
+            menuOpen = true;
+            box.Focus();
+            box.Invalidate();
+            var menu = new ContextMenuStrip
+            {
+                ShowImageMargin = false,
+                Font = box.Font,
+                BackColor = DashPal.Card2,
+                ForeColor = DashPal.Ink,
+                Renderer = new ToolStripProfessionalRenderer(new DashMenuColors()) { RoundedEdges = false }
+            };
+            int cur = box.SelectedIndex;
+            for (int i = 0; i < box.Items.Count; i++)
+            {
+                int idx = i;
+                string label = box.GetItemText(box.Items[i]);
+                var mi = new ToolStripMenuItem((idx == cur ? "\u2713 " : "    ") + label)
+                {
+                    BackColor = DashPal.Card2,
+                    ForeColor = idx == cur ? DashPal.AccentInk : DashPal.Ink
+                };
+                mi.Click += delegate { if (!box.IsDisposed && idx < box.Items.Count) box.SelectedIndex = idx; };
+                menu.Items.Add(mi);
+            }
+            menu.Closed += delegate
+            {
+                menuOpen = false;
+                if (!box.IsDisposed) box.Invalidate();
+                menu.BeginInvoke((Action)delegate { menu.Dispose(); });
+            };
+            menu.Show(box, new Point(0, box.Height + 2));
+        }
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x0201 && box.DropDownStyle == ComboBoxStyle.DropDownList && !(box.Parent is DataGridView))
+            {
+                ShowModernMenu();
+                return;
+            }
+            if (m.Msg == 0x0317 || m.Msg == 0x0318)   // WM_PRINT / WM_PRINTCLIENT (캡처·DrawToBitmap에서도 통일 디자인 유지)
+            {
+                if (m.WParam != IntPtr.Zero)
+                {
+                    using (Graphics g = Graphics.FromHdc(m.WParam)) PaintFace(g);
+                    m.Result = (IntPtr)1;
+                    return;
+                }
+            }
             base.WndProc(ref m);
             if (m.Msg == 0x000F || m.Msg == 0x0085) Repaint();   // WM_PAINT · WM_NCPAINT 뒤에 덮어 그림
         }
@@ -1538,26 +1828,30 @@ namespace CheokCheok
         void Repaint()
         {
             if (box.IsDisposed || !box.IsHandleCreated) return;
-            using (Graphics g = Graphics.FromHwnd(box.Handle))
-            {
-                Rectangle all = new Rectangle(0, 0, box.Width, box.Height);
-                Color back = PhoneUi.Look.ParentBack(box);
-                using (var b = new SolidBrush(back)) g.FillRectangle(b, all);
-                bool on = box.Enabled, focus = box.Focused || box.DroppedDown;
-                Color fill = !on ? PhoneUi.Look.Mix(Soft.Field, back, 0.5) : hot ? PhoneUi.Look.Mix(Soft.Field, Theme.Accent, Theme.Dark ? 0.10 : 0.05) : Soft.Field;
-                float r = Math.Min(9f, (box.Height - 2) / 2f);
-                var rect = new RectangleF(0.5f, 0.5f, box.Width - 1.5f, box.Height - 1.5f);
-                PhoneUi.Look.FillRound(g, fill, rect, r);
-                PhoneUi.Look.DrawRound(g, focus ? Theme.Accent : Theme.Line, focus ? 1.6f : 1f, rect, r);
-                int arrow = (int)(22 * Theme.Zoom);
-                TextRenderer.DrawText(g, box.Text, box.Font, new Rectangle(9, 0, Math.Max(4, box.Width - arrow - 12), box.Height),
-                    on ? Theme.Ink : Theme.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-                Color ink = on ? Theme.AccentText : Theme.Sub;
-                float cx = box.Width - arrow / 2f - 4, cy = box.Height / 2f;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using (var pen = new Pen(ink, 1.7f) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
-                    g.DrawLines(pen, new[] { new PointF(cx - 4.5f, cy - 2), new PointF(cx, cy + 2.5f), new PointF(cx + 4.5f, cy - 2) });
-            }
+            using (Graphics g = Graphics.FromHwnd(box.Handle)) PaintFace(g);
+        }
+
+        void PaintFace(Graphics g)
+        {
+            Rectangle all = new Rectangle(0, 0, box.Width, box.Height);
+            Color back = PhoneUi.Look.ParentBack(box);
+            using (var b = new SolidBrush(back)) g.FillRectangle(b, all);
+            bool on = box.Enabled, focus = box.Focused || box.DroppedDown || menuOpen;
+            Color baseFill = DashPal.Card;
+            Color fill = !on ? PhoneUi.Look.Mix(baseFill, back, 0.55) : (hot || menuOpen) ? PhoneUi.Look.Mix(baseFill, DashPal.Accent, DashPal.Dark ? 0.14 : 0.08) : baseFill;
+            float r = Math.Min(DashPal.S(9), (box.Height - 2) / 2f);
+            var rect = new RectangleF(0.5f, 0.5f, box.Width - 1.5f, box.Height - 1.5f);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            PhoneUi.Look.FillRound(g, fill, rect, r);
+            PhoneUi.Look.DrawRound(g, (focus || hot) && on ? DashPal.Accent : DashPal.Line, focus ? 1.5f : 1f, rect, r);
+            int arrow = DashPal.S(24);
+            string text = box.SelectedIndex >= 0 && box.SelectedIndex < box.Items.Count ? box.GetItemText(box.Items[box.SelectedIndex]) : box.Text;
+            TextRenderer.DrawText(g, text, box.Font, new Rectangle(DashPal.S(10), 0, Math.Max(4, box.Width - arrow - DashPal.S(12)), box.Height),
+                on ? DashPal.Ink : DashPal.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            Color ink = !on ? DashPal.Sub : (hot || focus) ? DashPal.AccentInk : DashPal.Sub;
+            float cx = box.Width - arrow / 2f - 2f, cy = box.Height / 2f;
+            using (var pen = new Pen(ink, 1.6f) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
+                g.DrawLines(pen, new[] { new PointF(cx - 4f, cy - 1.8f), new PointF(cx, cy + 2.2f), new PointF(cx + 4f, cy - 1.8f) });
         }
     }
 
@@ -1582,11 +1876,12 @@ namespace CheokCheok
         public static Color Bad = Color.FromArgb(255, 225, 225);       // 잘못 넣은 칸 바탕
         // 화면 모드: 밝게 · 어둡게 · Windows 따라 (설정 > 화면 꾸미기 · 바꾸면 다시 켜서 적용)
         public static readonly string[] ModeNames = { "밝게", "어둡게", "Windows 따라" };
+        public const string DefaultMode = "어둡게", DefaultColor = "에메랄드";   // 12/19 대시보드 개편: 기본 테마 = 옵시디언 에메랄드 다크
         public static bool Dark;
         static bool applied;
         public static bool WantDark()
         {
-            string mode = Store.Get("화면.모드", "밝게");
+            string mode = Store.Get("화면.모드", Theme.DefaultMode);
             if (mode == "어둡게") return true;
             if (mode != "Windows 따라") return false;
             try
@@ -1602,8 +1897,16 @@ namespace CheokCheok
         static void ApplyMode(bool dark)
         {
             Dark = dark;
+            PhoneUi.Look.Obsidian = dark && Store.Get("화면.색", DefaultColor) == "에메랄드";
             PhoneUi.Look.UseDark(dark);
             if (!dark) return;
+            if (PhoneUi.Look.Obsidian)
+            {
+                Back = Color.FromArgb(13, 17, 23); Panel = Color.FromArgb(22, 27, 34);
+                Ink = Color.FromArgb(230, 237, 243); Sub = Color.FromArgb(139, 148, 158);
+                Line = Color.FromArgb(48, 54, 61); Header = Color.FromArgb(1, 4, 9); Bad = Color.FromArgb(92, 40, 44);
+                return;
+            }
             Back = Color.FromArgb(22, 25, 30); Panel = Color.FromArgb(33, 37, 44);
             Ink = Color.FromArgb(234, 238, 243); Sub = Color.FromArgb(163, 173, 185);
             Line = Color.FromArgb(58, 65, 76); Header = Color.FromArgb(14, 17, 21); Bad = Color.FromArgb(92, 40, 44);
@@ -1613,7 +1916,7 @@ namespace CheokCheok
         public static float Zoom = 1f;                                   // 글자 크기 (보통 1 · 크게 · 아주 크게)
         public static void Load()
         {
-            Accent = PhoneUi.Look.AccentFor(Store.Get("화면.색", "청록"), Color.FromArgb(14, 100, 112));
+            Accent = PhoneUi.Look.AccentFor(Store.Get("화면.색", Theme.DefaultColor), Color.FromArgb(14, 100, 112));
             AccentSoft = PhoneUi.Look.Soft(Accent);
             Zoom = PhoneUi.Look.ScaleFor(Store.Get("화면.글자", "보통"));
             if (!applied) { applied = true; ApplyMode(WantDark()); }
@@ -1625,14 +1928,20 @@ namespace CheokCheok
             for (int i = 0; i < 10 && Ratio(AccentText, PhoneUi.Look.Soft(AccentText)) < 4.6; i++)   // 아래 탭의 고른 칸(글자색을 연하게 푼 바탕)
                 AccentText = PhoneUi.Look.Mix(AccentText, Dark ? Color.White : Color.Black, 0.05);
             // C안: 대표색 6가지는 강조색과 고른 바탕만 바꿈. 기본(청록)은 시안 값 그대로
-            if (Store.Get("화면.색", "청록") == "청록")
+            if (Store.Get("화면.색", Theme.DefaultColor) == "청록")
             {
                 if (Dark) AccentText = Color.FromArgb(79, 192, 201);
                 AccentSoft = Dark ? Color.FromArgb(33, 56, 61) : Color.FromArgb(227, 241, 242);
             }
+            else if (Store.Get("화면.색", DefaultColor) == "에메랄드")   // 12/19 옵시디언 에메랄드: 어두운 바탕 위 강조 글자는 #10b981 그대로
+            {
+                if (Dark) { AccentText = Color.FromArgb(16, 185, 129); AccentSoft = Color.FromArgb(18, 52, 48); }
+                else AccentSoft = Color.FromArgb(222, 244, 236);
+            }
             PhoneUi.Look.Accent = Accent;
             PhoneUi.Look.Mark = AccentText;
-            PhoneUi.Look.IconInk = !Dark ? AccentText : Store.Get("화면.색", "청록") == "청록"
+            if (!SystemInformation.HighContrast) ToolStripManager.Renderer = new FamilyMenuRenderer();   // 오른쪽 클릭 메뉴도 카드 색
+            PhoneUi.Look.IconInk = !Dark ? AccentText : Store.Get("화면.색", Theme.DefaultColor) == "청록"
                 ? Color.FromArgb(116, 211, 218) : PhoneUi.Look.Mix(AccentText, Color.White, 0.2);
         }
         public static Color AccentText = Color.FromArgb(14, 100, 112);
@@ -1750,7 +2059,32 @@ namespace CheokCheok
         {
             int slot = SlotAt(i);
             if (togglePin == null || slot < 0 || String.IsNullOrWhiteSpace(label(slot))) return;
-            togglePin(slot); LoadFavorites(); Invalidate();
+            bool was = pins.Contains(slot);
+            togglePin(slot); LoadFavorites();
+            if (!was && pins.Contains(slot)) StartStar(slot);   // 9차 · 새로 ★ 고정이 되면 별 안쪽이 차올라요(풀 때는 바로 사라져요)
+            else if (was && slot == starSlot) starSlot = -1;
+            Invalidate();
+        }
+
+        // 9차 · 즐겨찾기 별: 고정한 줄의 별이 테두리만 있다가 가운데부터 채워져요(고정 상태는 바로 바뀌고 그림만 움직여요)
+        int starSlot = -1; float starT = 1f;
+        internal float StarProgress { get { return starSlot < 0 ? 1f : starT; } }
+        void StartStar(int slot)
+        {
+            starSlot = slot; starT = 0f;
+            Anim.Run(this, "starfill", StarFx.Ms, delegate(float t) { starT = t; if (t >= 1f) starSlot = -1; Invalidate(); });
+        }
+        bool StarFilling(int slot) { return slot == starSlot && starT < 1f; }
+        // 글자 오른쪽 맞춤 이름표 앞의 ★ 자리에 채워지는 별을 그려요(이름 글자는 제자리)
+        void DrawStar(Graphics g, Rectangle tagRect, string name)
+        {
+            using (Font f = Theme.Font(8.5f))
+            {
+                const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+                int wName = TextRenderer.MeasureText(g, name, f, Size.Empty, flags).Width, wAll = TextRenderer.MeasureText(g, "★ " + name, f, Size.Empty, flags).Width;
+                float cx = tagRect.Right - 3 - wAll + (wAll - wName) / 2f - 2f, cy = tagRect.Y + tagRect.Height / 2f;
+                StarFx.Draw(g, new PointF(cx, cy), 6.5f, starT, Theme.Sub);
+            }
         }
 
         Rectangle TabRect(int g) { return new Rectangle(14 + (g - First) * 52 + (favorites != null && g >= 0 ? 14 : 0), 46 + top, g < 0 ? 62 : 48, 28); }
@@ -1776,7 +2110,8 @@ namespace CheokCheok
                     TextRenderer.DrawText(g, Slots.Nums[i], Theme.Bold(10.5f), new Rectangle(r.X + 6, r.Y, 26, r.Height), Theme.AccentText, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
                     TextRenderer.DrawText(g, s, Font, new Rectangle(r.X + 38, r.Y, r.Width - 106, r.Height), Theme.Ink,
                         TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                    TextRenderer.DrawText(g, (pins.Contains(hits[i]) ? "★ " : "") + Slots.Name(hits[i]), Theme.Font(8.5f), new Rectangle(r.Right - 66, r.Y, 60, r.Height), Theme.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+                    TextRenderer.DrawText(g, (pins.Contains(hits[i]) && !StarFilling(hits[i]) ? "★ " : "") + Slots.Name(hits[i]), Theme.Font(8.5f), new Rectangle(r.Right - 66, r.Y, 60, r.Height), Theme.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+                    if (StarFilling(hits[i])) DrawStar(g, new Rectangle(r.Right - 66, r.Y, 60, r.Height), Slots.Name(hits[i]));
                 }
                 TextRenderer.DrawText(g, (title == "자주 쓰는 문장" ? "Enter 넣기" : "Enter 열기") + " · ↑↓ 고르기 · 마우스로 눌러도 돼요", Theme.Font(8.5f), new Rectangle(0, Height - 30, Width, 22), Theme.Sub, TextFormatFlags.HorizontalCenter);
                 return;
@@ -1803,7 +2138,13 @@ namespace CheokCheok
                 TextRenderer.DrawText(g, Slots.Nums[i], Theme.Bold(10.5f), new Rectangle(r.X + 6, r.Y, 26, r.Height), Theme.AccentText, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
                 TextRenderer.DrawText(g, s.Length == 0 ? "(비어 있음)" : s, Font, new Rectangle(r.X + 38, r.Y, r.Width - (tag.Length > 0 ? 106 : 44), r.Height),
                     s.Length == 0 ? Theme.Sub : Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                if (tag.Length > 0) TextRenderer.DrawText(g, tag, Theme.Font(8.5f), new Rectangle(r.Right - 66, r.Y, 60, r.Height), Theme.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+                if (tag.Length > 0)
+                {
+                    bool filling = StarFilling(idx) && tag.StartsWith("★ ");   // 9차 · 별이 채워지는 동안은 ★ 글자를 빼고 그 자리에 채워지는 별을 그려요
+                    Rectangle tr = new Rectangle(r.Right - 66, r.Y, 60, r.Height);
+                    TextRenderer.DrawText(g, filling ? tag.Substring(2) : tag, Theme.Font(8.5f), tr, Theme.Sub, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+                    if (filling) DrawStar(g, tr, tag.Substring(2));
+                }
             }
             TextRenderer.DrawText(g, (title == "자주 쓰는 문장" ? "Enter 넣기" : "Enter 실행") + (favorites == null ? " · ↑↓ 고르기 · 마우스로 눌러도 돼요" : " · ↑↓ 고르기 · 오른쪽 클릭 = ★ 고정/풀기"), Theme.Font(8.5f), new Rectangle(0, Height - 30, Width, 22), Theme.Sub, TextFormatFlags.HorizontalCenter);
         }
@@ -1967,7 +2308,7 @@ namespace CheokCheok
         }
     }
 
-    public enum CapMode { SaveCopy = 0, ClipOnly = 1, Pin = 2, Ocr = 3, Gif = 4, LongShot = 5 }
+    public enum CapMode { SaveCopy = 0, ClipOnly = 1, Pin = 2, Ocr = 3, Gif = 4, LongShot = 5, Edit = 6, Document = 7 }
 
     public class CaptureForm : Form
     {
@@ -1975,38 +2316,53 @@ namespace CheokCheok
         Rectangle vs;
         Point start, mouse; Rectangle selRect; bool dragging;
         CapMode mode;
-        static readonly string[] ModeNames = { "저장 + 복사", "클립보드에만", "화면에 고정", "글자 뽑기", "움직임 녹화", "긴 화면" };
-        Rectangle[] chips = new Rectangle[6];
+        static readonly string[] ModeNames = { "저장 + 복사", "클립보드에만", "화면에 고정", "글자 뽑기", "움직임 녹화", "긴 화면", "편집", "문서 인식" };
+        Rectangle[] chips = new Rectangle[8];
         readonly NumberStamps stamps = new NumberStamps();
         readonly List<Rectangle> mosaicMasks = new List<Rectangle>();
         Rectangle mosaicButton, delayButton, pendingMask;
         Point maskStart;
         bool mosaicMode, masking;
+        // 8차 효과: 창 하나 붙기(shotwin) · 돋보기(loupe) · 가림 덮임(maskfill) — t 가 1 이면 효과 없음(끝 모양)
+        float winT = 1f, loupeT = 1f, maskT = 1f; int maskNew = -1; bool winPicked;
+        // 9차 효과: 자르기 손잡이(cropgrip) · 강조 조명(spotlight) · 격자 맞춤(gridsnap) — t 가 1 이면 효과 없음(끝 모양)
+        float gripT = 1f, spotT = 1f, gridT = 1f; int selGen;
+        HashSet<string> gridOn = new HashSet<string>(), gridFresh = new HashSet<string>();
 
         bool ChooseCaptureMode(CapMode next)
         {
-            if ((int)next > (int)CapMode.Pin && (mosaicMode || mosaicMasks.Count != 0)) return false;
+            if ((int)next > (int)CapMode.Pin && next != CapMode.Edit && (mosaicMode || mosaicMasks.Count != 0)) return false;
             mode = next;
+            if (next == CapMode.Ocr || next == CapMode.Document) OcrHybridUia.WarmUpAsync();
             Invalidate();
             return true;
         }
 
-        void DrawMosaic(Graphics g, Rectangle preview)
+        // final = 저장·복사할 그림(항상 다 덮인 모양) · 아니면 화면 미리보기(가림 덮임 효과가 켜져 있으면 끌 때 점선, 놓으면 왼쪽부터 덮임)
+        void DrawMosaic(Graphics g, Rectangle preview, bool final = false)
         {
             var state = g.Save();
             try
             {
                 g.SetClip(preview, CombineMode.Intersect);
+                bool fx = !final && Anim.Can("maskfill");
+                int idx = 0;
                 using (var light = new SolidBrush(Color.FromArgb(90, 100, 117)))
                 using (var dark = new SolidBrush(Color.FromArgb(44, 51, 64)))
                 {
                     foreach (Rectangle area in mosaicMasks.Concat(new[] { pendingMask }))
                     {
                         Rectangle r = Rectangle.Intersect(area, preview);
+                        bool pending = idx++ == mosaicMasks.Count;
+                        if (fx && pending) { MaskFillFx.DrawPending(g, r); continue; }
+                        bool playing = fx && idx - 1 == maskNew && maskT < 1f;
                         for (int y = r.Top; y < r.Bottom; y += 12)
                             for (int x = r.Left; x < r.Right; x += 12)
+                            {
+                                if (playing && !MaskFillFx.Shown(x, r.Left, r.Width, maskT)) continue;
                                 g.FillRectangle(((x - r.Left + y - r.Top) / 12) % 2 == 0 ? dark : light,
                                     x, y, Math.Min(12, r.Right - x), Math.Min(12, r.Bottom - y));
+                            }
                     }
                 }
             }
@@ -2016,16 +2372,29 @@ namespace CheokCheok
         void UndoMask()
         {
             if (mosaicMasks.Count > 0) mosaicMasks.RemoveAt(mosaicMasks.Count - 1);
+            maskNew = -1; maskT = 1f;
             Invalidate();
         }
-        bool CanStamp { get { return (int)mode <= (int)CapMode.Pin; } }
+        static bool MosaicOn { get { return Store.GetBool("캡처.모자이크단추", true); } }
+        static bool DelayOn { get { return Store.GetBool("캡처.지연단추", true); } }
+        bool CanStamp { get { return !pickMine && ((int)mode <= (int)CapMode.Pin || mode == CapMode.Edit); } }
 
+        // 고른 곳을 사진으로 받아 가는 한 번짜리 연결(없으면 평소대로)
+        internal static Action<Bitmap> PickOnce;
+        internal static Action PickClosed;
+        bool pickMine;
 
         public CaptureForm(CapMode mode) : this(mode, null) { }
+        internal static Bitmap SourceForTest;   // 숨은 시험 화면은 찍을 수 없어 만든 그림으로
 
         internal CaptureForm(CapMode mode, Bitmap source)
         {
             this.mode = mode;
+            if (PickOnce != null)
+            {
+                pickMine = true;
+                FormClosed += delegate { PickOnce = null; Action a = PickClosed; PickClosed = null; if (a != null) a(); };
+            }
             vs = source == null ? SystemInformation.VirtualScreen : new Rectangle(Point.Empty, source.Size);
             shot = source ?? new Bitmap(vs.Width, vs.Height, PixelFormat.Format32bppPArgb);
             if (source == null)
@@ -2051,6 +2420,7 @@ namespace CheokCheok
             Graphics g = e.Graphics;
             g.DrawImageUnscaled(dim, 0, 0);
             bool hasSel = selRect.Width > 0 && selRect.Height > 0;
+            if (hasSel && spotT < 1f) SpotFx.Draw(g, shot, selRect, ClientSize, spotT);   // 9차 · 강조 조명: 바깥이 옅게 밝았다가 어두워지는 중
             if (hasSel)
             {
                 // 고른 곳은 밝게(원래 화면 그대로), 테두리는 굵은 주황 + 흰 안쪽선
@@ -2066,6 +2436,9 @@ namespace CheokCheok
                 Rectangle o = selRect; o.Inflate(2, 2);
                 using (Pen p = new Pen(Theme.Accent, 3)) g.DrawRectangle(p, o);
                 using (Pen p = new Pen(Color.White, 1)) g.DrawRectangle(p, selRect.X, selRect.Y, selRect.Width - 1, selRect.Height - 1);
+                if (winT < 1f) WinSnapFx.Draw(g, selRect, winT);   // 창 하나 캡처: 테두리가 창에 착 붙는 중
+                if (gripT < 1f) CropGripFx.DrawHandles(g, o, gripT, 1.0, 1f);   // 9차 · 자르기 손잡이: 바깥에서 모서리로 딱 붙는 중
+                else
                 using (SolidBrush hb = new SolidBrush(Color.White))
                 using (Pen hp = new Pen(Theme.Accent, 2))
                 {
@@ -2091,6 +2464,17 @@ namespace CheokCheok
                     g.DrawLine(p, mouse.X, 0, mouse.X, Height);
                 }
             }
+            if (dragging && hasSel && (gridOn.Count > 0 || gridFresh.Count > 0) && Fx.On("gridsnap"))
+            {
+                try { GridSnapFx.Draw(g, ClientSize, gridOn, gridFresh, gridT); }   // 9차 · 격자 맞춤: 가장자리가 100칸 줄에 맞으면 그 줄이 진해져요
+                catch (Exception ex) { Store.Log("격자 " + ex.Message); }
+            }
+            if (dragging || masking)
+            {
+                // 범위를 끌어 고르는 동안 커서 옆 확대 돋보기(8차 · 끄면 처음부터 다 커진 모습)
+                try { LoupeFx.Draw(g, shot, mouse, new Rectangle(Point.Empty, ClientSize), (float)MultiMon.ScaleAt(Cursor.Position), loupeT); }
+                catch (Exception ex) { Store.Log("돋보기 " + ex.Message); }
+            }
             DrawBar(g);
         }
 
@@ -2101,50 +2485,67 @@ namespace CheokCheok
             using (Font f = Theme.Bold(10.5f))
             using (Font sf = Theme.Font(9.5f))
             {
-                string tail = "끌어서 고르기 · Enter 화면 전체 · Esc/오른쪽 클릭 취소";
+                string tail = "끌어서 고르기 · W 창 하나 · Enter 화면 전체 · Esc/오른쪽 클릭 취소";
                 int chipW = 122, gap = 8;
                 Size tsz = TextRenderer.MeasureText(tail, sf);
-                int total = 6 * chipW + 5 * gap + 24 + tsz.Width + 24;
-                if (total > pr.Width - 20) { tail = "Esc 취소"; tsz = TextRenderer.MeasureText(tail, sf); total = 6 * chipW + 5 * gap + 24 + tsz.Width + 24; }
+                int n = chips.Length;
+                int total = n * chipW + (n - 1) * gap + 48 + tsz.Width;
+                if (total > pr.Width - 20)
+                {
+                    tail = "Esc 취소"; tsz = TextRenderer.MeasureText(tail, sf);
+                    chipW = Math.Min(chipW, (pr.Width - 20 - (n - 1) * gap - 48 - tsz.Width) / n);
+                    total = n * chipW + (n - 1) * gap + 48 + tsz.Width;
+                }
                 Rectangle bar = new Rectangle(pr.X + (pr.Width - total) / 2, pr.Y + 16, total, 44);
                 using (SolidBrush b = new SolidBrush(Color.FromArgb(240, Theme.Header))) g.FillRectangle(b, bar);
-                for (int i = 0; i < 6; i++)
+                for (int i = 0; i < n; i++)
                 {
                     chips[i] = new Rectangle(bar.X + 10 + i * (chipW + gap), bar.Y + 7, chipW, 30);
                     bool on = (int)mode == i;
                     using (SolidBrush b = new SolidBrush(on ? Theme.Accent : Color.FromArgb(62, 68, 82))) g.FillRectangle(b, chips[i]);
                     TextRenderer.DrawText(g, (i + 1) + "  " + ModeNames[i], f, chips[i], Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
                 }
-                Rectangle tr = new Rectangle(chips[5].Right + 14, bar.Y, tsz.Width + 10, bar.Height);
+                Rectangle tr = new Rectangle(chips[n - 1].Right + 14, bar.Y, tsz.Width + 10, bar.Height);
                 TextRenderer.DrawText(g, tail, sf, tr, Color.FromArgb(210, 214, 222), TextFormatFlags.VerticalCenter);
                 mosaicButton = delayButton = Rectangle.Empty;
                 if (CanStamp)
                 {
                     Rectangle screen = Rectangle.Intersect(pr, new Rectangle(Point.Empty, ClientSize));
                     stamps.DrawTools(g, screen, bar.Bottom + 5, selRect.IsEmpty ? "먼저 영역을 끌어 고르세요." : "영역 안 클릭 · Enter로 캡처");
-                    int toolWidth = Math.Min(700, screen.Width - 16);
-                    if (toolWidth >= 180)
+                    // 12/8: 단추에 '언제 쓰는지'를 적고, 마우스를 올리면 아래에 쓰는 법 · 설정에서 단추를 숨길 수 있어요
+                    bool useMosaic = MosaicOn, useDelay = DelayOn;
+                    int mosaicW = useMosaic ? 250 : 0, delayW = useDelay ? 270 : 0;
+                    int toolWidth = mosaicW + delayW + (useMosaic && useDelay ? 16 : 10);
+                    if ((useMosaic || useDelay) && screen.Width - 16 >= toolWidth)
                     {
                         var strip = new Rectangle(screen.Left + (screen.Width - toolWidth) / 2, bar.Bottom + 43, toolWidth, 34);
-                        mosaicButton = new Rectangle(strip.X + 5, strip.Y + 3, 126, 28);
                         using (var bg = new SolidBrush(Theme.Header)) g.FillRectangle(bg, strip);
-                        using (var fill = new SolidBrush(mosaicMode ? Theme.Accent : Color.FromArgb(62, 68, 82))) g.FillRectangle(fill, mosaicButton);
-                        TextRenderer.DrawText(g, "모자이크 (M)", sf, mosaicButton, Color.White,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                        string hint = mosaicMode
-                            ? (selRect.IsEmpty ? "캡처 영역을 먼저 끌어 고르세요." : "가릴 곳을 끌기 · Ctrl+Z 취소 · Enter로 캡처")
-                            : "사진 속 이름이나 번호를 가릴 때";
-                        int hintRight = strip.Right;
-                        if (toolWidth >= 280)
+                        if (useMosaic)
                         {
-                            delayButton = new Rectangle(strip.Right - 141, strip.Y + 3, 136, 28);
-                            hintRight = delayButton.Left - 4;
-                            using (var fill = new SolidBrush(Color.FromArgb(62, 68, 82))) g.FillRectangle(fill, delayButton);
-                            TextRenderer.DrawText(g, "3초 뒤 찍기 (T)", sf, delayButton, Color.White,
+                            mosaicButton = new Rectangle(strip.X + 5, strip.Y + 3, mosaicW, 28);
+                            using (var fill = new SolidBrush(mosaicMode ? Theme.Accent : Color.FromArgb(62, 68, 82))) g.FillRectangle(fill, mosaicButton);
+                            TextRenderer.DrawText(g, "이름·번호 가리기 = 모자이크 (M)", sf, mosaicButton, Color.White,
                                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                         }
-                        TextRenderer.DrawText(g, hint, sf, Rectangle.FromLTRB(mosaicButton.Right + 4, strip.Top, hintRight, strip.Bottom),
-                            Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                        if (useDelay)
+                        {
+                            delayButton = new Rectangle(strip.Right - delayW - 5, strip.Y + 3, delayW, 28);
+                            using (var fill = new SolidBrush(Color.FromArgb(62, 68, 82))) g.FillRectangle(fill, delayButton);
+                            TextRenderer.DrawText(g, "펼친 메뉴 찍기 = 3초 뒤 찍기 (T)", sf, delayButton, Color.White,
+                                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                        }
+                        string hint = mosaicMode
+                            ? (selRect.IsEmpty ? "캡처 영역을 먼저 끌어 고르세요." : "가릴 곳을 끌기 · Ctrl+Z 취소 · Enter로 캡처")
+                            : mosaicButton.Contains(mouse) ? "사진 속 이름·전화번호를 가리고 보낼 때 · 누른 뒤 → 찍을 곳 끌기 → 가릴 곳 끌기 → Enter"
+                            : delayButton.Contains(mouse) ? "마우스를 대야 펼쳐지는 메뉴를 찍을 때 · 누르면 3초 동안 메뉴를 펼쳐 두면 돼요"
+                            : null;
+                        if (hint != null)
+                        {
+                            Size hs = TextRenderer.MeasureText(hint, sf);
+                            var line = new Rectangle(screen.Left + (screen.Width - hs.Width - 20) / 2, strip.Bottom + 4, hs.Width + 20, 28);
+                            using (var bg = new SolidBrush(Theme.Header)) g.FillRectangle(bg, line);
+                            TextRenderer.DrawText(g, hint, sf, line, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                        }
                     }
                 }
             }
@@ -2152,14 +2553,14 @@ namespace CheokCheok
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Right) { Close(); return; }
+            if (e.Button == MouseButtons.Right) { CancelShot(); return; }
             if (e.Button != MouseButtons.Left) return;
-            for (int i = 0; i < 6; i++) if (chips[i].Contains(e.Location)) { ChooseCaptureMode((CapMode)i); return; }
+            for (int i = 0; i < chips.Length; i++) if (chips[i].Contains(e.Location)) { ChooseCaptureMode((CapMode)i); return; }
             if (CanStamp && mosaicButton.Contains(e.Location)) { mosaicMode = !mosaicMode; Invalidate(); return; }
             if (CanStamp && delayButton.Contains(e.Location)) { ShootLater(); return; }
             if (CanStamp && mosaicMode && !selRect.IsEmpty)
             {
-                if (selRect.Contains(e.Location)) { maskStart = e.Location; masking = true; }
+                if (selRect.Contains(e.Location)) { maskStart = e.Location; masking = true; StartLoupe(); }
                 return;
             }
             if (CanStamp && stamps.ButtonAt(e.Location)) { Invalidate(); return; }
@@ -2170,7 +2571,50 @@ namespace CheokCheok
                 return;
             }
             if (mosaicMasks.Count != 0) return;
-            dragging = true; start = e.Location; selRect = Rectangle.Empty; stamps.Clear(); Invalidate();
+            dragging = true; start = e.Location; selRect = Rectangle.Empty; stamps.Clear(); winPicked = false; winT = 1f; selGen++; gripT = spotT = 1f; ClearGrid(); StartLoupe(); Invalidate();
+        }
+
+        // 8차 · 돋보기: 끌기를 시작하면 커서 옆에서 커져요(효과가 꺼져 있으면 바로 다 커진 모습)
+        void StartLoupe()
+        {
+            loupeT = 0f;
+            Anim.Run(this, "loupe", LoupeFx.Ms, delegate(float t) { loupeT = t; Invalidate(); });
+        }
+
+        // 9차 · 자르기 손잡이: 고른 칸을 그대로 두는 때(모자이크·번호 도장·창 고르기) 네 모서리 손잡이가 바깥에서 딱 붙어요
+        void StartGrip()
+        {
+            int gen = selGen; gripT = 0f;
+            Anim.Run(this, "cropgrip", CropGripFx.Ms, delegate(float t) { if (gen == selGen) { gripT = t; Invalidate(); } });
+        }
+
+        // 9차 · 강조 조명: 고른 칸을 그대로 두는 때 바깥만 옅게 밝았다가 평소 어둡기로 돌아와요(고른 칸은 계속 밝아요)
+        void StartSpot()
+        {
+            int gen = selGen; spotT = 0f;
+            Anim.Run(this, "spotlight", SpotFx.Ms, delegate(float t) { if (gen == selGen) { spotT = t; Invalidate(); } });
+        }
+
+        // 8차 · 캡처 취소(Esc·오른쪽 클릭): 고르던 네모가 있었으면 가운데로 오므라드는 표시를 남겨요
+        void CancelShot()
+        {
+            Rectangle sel = selRect;
+            Rectangle onScreen = new Rectangle(sel.X + vs.X, sel.Y + vs.Y, sel.Width, sel.Height);
+            Close();
+            if (!pickMine) ShotCancelFx.Play(onScreen);
+        }
+
+        // 8차 · 창 하나 캡처(W): 마우스 아래 창을 고르면 선택 테두리가 그 창에 착 붙어요 · Enter 로 찍어요
+        void PickWindow()
+        {
+            Rectangle? w = WinPick.RectAt(Cursor.Position, Handle);
+            if (w == null) return;
+            Rectangle sel = Rectangle.Intersect(new Rectangle(w.Value.X - vs.X, w.Value.Y - vs.Y, w.Value.Width, w.Value.Height), new Rectangle(Point.Empty, ClientSize));
+            if (sel.Width < 4 || sel.Height < 4) return;
+            dragging = false; selRect = sel; stamps.Clear(); winPicked = true; winT = 0f; selGen++;
+            Anim.Run(this, "shotwin", WinSnapFx.Ms, delegate(float t) { winT = t; Invalidate(); });
+            StartGrip(); StartSpot();
+            Invalidate();
         }
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
@@ -2180,9 +2624,16 @@ namespace CheokCheok
 
         void CommitMask()
         {
-            if (pendingMask.Width > 0 && pendingMask.Height > 0) mosaicMasks.Add(pendingMask);
+            bool added = pendingMask.Width > 0 && pendingMask.Height > 0;
+            if (added) mosaicMasks.Add(pendingMask);
             masking = false;
             pendingMask = Rectangle.Empty;
+            if (added)
+            {
+                // 8차 · 가림 덮임: 놓으면 네모 조각이 왼쪽부터 덮여요(효과가 꺼져 있으면 바로 다 덮임)
+                maskNew = mosaicMasks.Count - 1; maskT = 0f;
+                Anim.Run(this, "maskfill", MaskFillFx.Ms, delegate(float t) { maskT = t; Invalidate(); });
+            }
             Invalidate();
         }
 
@@ -2194,9 +2645,25 @@ namespace CheokCheok
                     Math.Min(maskStart.X, mouse.X), Math.Min(maskStart.Y, mouse.Y),
                     Math.Max(maskStart.X, mouse.X) + 1, Math.Max(maskStart.Y, mouse.Y) + 1));
             else if (dragging)
+            {
                 selRect = Rectangle.FromLTRB(Math.Min(start.X, e.X), Math.Min(start.Y, e.Y), Math.Max(start.X, e.X) + 1, Math.Max(start.Y, e.Y) + 1);
+                TrackGrid();
+            }
             Invalidate();
         }
+
+        // 9차 · 격자 맞춤: 끄는 동안 가장자리가 100칸 격자 줄에 새로 맞으면 그 줄을 진하게 한 번 보여요(범위는 저절로 움직이지 않아요)
+        void TrackGrid()
+        {
+            if (!Fx.On("gridsnap")) { gridOn.Clear(); gridFresh.Clear(); return; }
+            var now = new HashSet<string>(GridSnapFx.Lines(selRect));
+            var fresh = new HashSet<string>(now.Where(s => !gridOn.Contains(s)));
+            gridOn = now;
+            if (fresh.Count == 0) return;
+            gridFresh = fresh; gridT = 0f;
+            Anim.Run(this, "gridsnap", GridSnapFx.Ms, delegate(float t) { gridT = t; Invalidate(); });
+        }
+        void ClearGrid() { gridOn.Clear(); gridFresh.Clear(); gridT = 1f; }
         protected override void OnMouseUp(MouseEventArgs e)
         {
             if (masking && e.Button == MouseButtons.Left)
@@ -2206,33 +2673,52 @@ namespace CheokCheok
                 return;
             }
             if (!dragging || e.Button != MouseButtons.Left) return;
-            dragging = false;
-            if (selRect.Width < 4 || selRect.Height < 4) { selRect = Rectangle.Empty; Invalidate(); return; }
-            if (CanStamp && (stamps.Active || mosaicMode)) { Invalidate(); return; }
+            dragging = false; ClearGrid();
+            if (selRect.Width < 4 || selRect.Height < 4)
+            {
+                selRect = Rectangle.Empty;
+                // 글자 뽑기 + 설정 '글씨뽑기자동범위': 끌지 않고 클릭만 하면 마우스 아래 창을 알아서 골라 바로 읽어요
+                if (mode == CapMode.Ocr && !pickMine && Store.GetBool("글씨뽑기자동범위", false))
+                {
+                    PickWindow();
+                    if (winPicked && !selRect.IsEmpty) { Finish(selRect); return; }
+                }
+                Invalidate(); return;
+            }
+            if (CanStamp && (stamps.Active || mosaicMode)) { StartGrip(); StartSpot(); Invalidate(); return; }
+            Rectangle picked = new Rectangle(selRect.X + vs.X, selRect.Y + vs.Y, selRect.Width, selRect.Height);
+            bool still = !pickMine && mode != CapMode.Gif && mode != CapMode.LongShot;   // 움직임 녹화·긴 화면에는 표시가 찍힐 수 있어 제외
             Finish(selRect);
+            if (still) CropGripFx.Play(picked);   // 9차 · 자르기 손잡이: 찍은 자리 네 모서리에 손잡이가 딱 붙어요
         }
         protected override void OnKeyDown(KeyEventArgs e)
         {
             Keys k = e.KeyCode;
             if (masking && k != Keys.Escape) return;
-            if (CanStamp && k == Keys.M && e.Modifiers == Keys.None) { mosaicMode = true; Invalidate(); return; }
-            if (CanStamp && k == Keys.T && e.Modifiers == Keys.None) { ShootLater(); return; }
+            if (CanStamp && MosaicOn && k == Keys.M && e.Modifiers == Keys.None) { mosaicMode = true; Invalidate(); return; }
+            if (CanStamp && DelayOn && k == Keys.T && e.Modifiers == Keys.None) { ShootLater(); return; }
             if (CanStamp && mosaicMode && k == Keys.Z && e.Control) { UndoMask(); return; }
+            if (k == Keys.W && e.Modifiers == Keys.None && !mosaicMode && mosaicMasks.Count == 0 && !stamps.Active) { PickWindow(); return; }
             if (CanStamp && stamps.Key(e)) { Invalidate(); return; }
-            if (k == Keys.Escape) Close();
+            if (k == Keys.Escape) CancelShot();
             else if (k == Keys.D1 || k == Keys.NumPad1) ChooseCaptureMode(CapMode.SaveCopy);
             else if (k == Keys.D2 || k == Keys.NumPad2) ChooseCaptureMode(CapMode.ClipOnly);
             else if (k == Keys.D3 || k == Keys.NumPad3) ChooseCaptureMode(CapMode.Pin);
             else if (k == Keys.D4 || k == Keys.NumPad4) ChooseCaptureMode(CapMode.Ocr);
             else if (k == Keys.D5 || k == Keys.NumPad5) ChooseCaptureMode(CapMode.Gif);
             else if (k == Keys.D6 || k == Keys.NumPad6) ChooseCaptureMode(CapMode.LongShot);
+            else if (k == Keys.D7 || k == Keys.NumPad7) ChooseCaptureMode(CapMode.Edit);
+            else if (k == Keys.D8 || k == Keys.NumPad8) ChooseCaptureMode(CapMode.Document);
             else if (k == Keys.Enter)
             {
                 if (mosaicMode && mosaicMasks.Count == 0) return;
-                if (CanStamp && !selRect.IsEmpty) { Finish(selRect); return; }
-                Rectangle r = Screen.FromPoint(Cursor.Position).Bounds;
+                if ((CanStamp || winPicked) && !selRect.IsEmpty) { Finish(selRect); return; }
+                Rectangle mon = Screen.FromPoint(Cursor.Position).Bounds;
+                Rectangle r = mon;
                 r.Offset(-vs.X, -vs.Y);
+                bool still = !pickMine && mode != CapMode.Gif && mode != CapMode.LongShot;   // 움직임 녹화·긴 화면에는 표시가 찍힐 수 있어 제외
                 Finish(r);
+                if (still) ShotFullFx.Play(mon);   // 8차 · 전체 화면 캡처: 가장자리 테두리가 안쪽으로 모여요
             }
         }
 
@@ -2253,7 +2739,7 @@ namespace CheokCheok
                 if (CanStamp)
                 {
                     g.TranslateTransform(-r.X, -r.Y);
-                    DrawMosaic(g, r);
+                    DrawMosaic(g, r, true);
                     stamps.Draw(g);
                 }
             }
@@ -2268,7 +2754,12 @@ namespace CheokCheok
             {
                 Bitmap part = Crop(r);
                 Point screenPos = new Point(r.X + vs.X, r.Y + vs.Y);
-                if (mode == CapMode.Gif)
+                if (pickMine && PickOnce != null)
+                {
+                    Action<Bitmap> cb = PickOnce; PickOnce = null;
+                    cb(part);
+                }
+                else if (mode == CapMode.Gif)
                 {
                     part.Dispose();
                     Rectangle area = new Rectangle(screenPos, r.Size);
@@ -2289,23 +2780,27 @@ namespace CheokCheok
                 {
                     PinForm pf = new PinForm(part, screenPos);
                     pf.Show();
+                    CornerFx.Show(new Rectangle(screenPos, r.Size));
                 }
-                else if (mode == CapMode.Ocr) OcrTools.ReadToClipboard(part);
+                else if (mode == CapMode.Document) { OcrTools.ReadDocument(part, new Rectangle(screenPos, r.Size)); }
+                else if (mode == CapMode.Ocr) { OcrTools.ReadToClipboard(part, new Rectangle(screenPos, r.Size), Store.GetBool("글씨뽑기방식안내", true)); CornerFx.Show(new Rectangle(screenPos, r.Size)); }
                 else
                 {
+                    CornerFx.Show(new Rectangle(screenPos, r.Size));
                     bool copied = Copy(part);
                     string saved = null;
-                    if (mode == CapMode.SaveCopy && Store.GetBool("캡처파일저장", true)) saved = SaveFile(part);
+                    if (mode != CapMode.ClipOnly && Store.GetBool("캡처파일저장", true)) saved = SaveFile(part);
+                    CaptureLog.Add(ModeNames[(int)mode], r.Size, saved);   // 8차 · 캡처 기록(이번에 켠 동안 최근 100개)
                     string msg = mode == CapMode.ClipOnly ? "클립보드에 넣었어요. 붙일 곳에서 Ctrl+V 하세요." :
-                        (saved != null ? "복사하고 파일로도 저장했어요.\n(눌러서 캡처 폴더 열기)" : "복사했어요. 붙일 곳에서 Ctrl+V 하세요.");
+                        (saved != null ? "복사하고 파일로도 저장했어요.\n(아래 [폴더 열기]로 위치 확인)" : "복사했어요. 붙일 곳에서 Ctrl+V 하세요.");
                     Action open = null;
-                    if (saved != null) { string f = saved; open = delegate { try { Process.Start("explorer.exe", "/select,\"" + f + "\""); } catch { } }; }
-                    if (CaptureEditForm.Wanted)
+                    if (mode == CapMode.Edit ? CaptureEditForm.Allowed : CaptureEditForm.Wanted)   // 7번 = 이번만 편집
                         new CaptureEditForm(part, saved != null ? "원본은 복사·저장했어요. 표시한 그림은 [복사]나 [저장]을 눌러야 나가요."
                             : copied ? "원본은 복사했어요. 표시한 그림은 [복사]나 [저장]을 눌러야 나가요."
                             : "복사하지 못했어요. [복사]를 눌러 주세요.").Show();
-                    else if (Store.GetBool("캡처미리보기", true)) Toast.ShowImage(msg, part, open, copied || saved != null);
-                    else { if (copied || saved != null) Toast.Done(msg, open); else Toast.Show(msg, open); part.Dispose(); }
+                    else if (VisualFx.CaptureCardOn) { CaptureCardFx.Show(part, msg, saved, copied); }
+                    else if (Store.GetBool("캡처미리보기", true)) Toast.ShowImage(msg, part, open, copied || saved != null, saved);
+                    else { if (saved != null) Toast.Saved(msg, saved, null, open); else if (copied) Toast.Done(msg, open); else Toast.Show(msg, open); part.Dispose(); }
                 }
             }
             catch (Exception ex) { Store.Log("캡처 " + ex.Message); Toast.Show("캡처하다가 문제가 생겼어요."); }
@@ -2360,7 +2855,7 @@ namespace CheokCheok
     }
 
 
-    // ───────────────────────── 긴 화면(스크롤) 캡처 (11/30 사용자 요청) ─────────────────────────
+    // ───────────────────────── 긴 화면(스크롤) 캡처 ─────────────────────────
     // 고른 곳을 찍고 → 마우스 휠로 조금 내리고 → 또 찍고 … 앞 장과 겹친 줄을 찾아 아래로 이어 붙여요.
     // 끝: 더 안 내려감(같은 화면) · Esc 또는 오른쪽 클릭 · 최대 길이. 위·아래에 붙박이(머리줄·바닥줄)가 있으면 한 번만 넣어요.
     // 인터넷·외부 프로그램 없음. 웹 페이지·한글·엑셀·PDF 등 휠로 내려가는 화면이면 돼요.
@@ -2441,7 +2936,7 @@ namespace CheokCheok
         static Point Center { get { return new Point(area.X + area.Width / 2, area.Y + area.Height / 2); } }
         static bool CursorIn { get { try { return area.Contains(Cursor.Position); } catch { return false; } } }
 
-        // ── 📏 위치 방식(11/30 사용자 의견) ──────────────────────
+        // ── 📏 위치 방식 ──────────────────────
         // 엣지·크롬은 UI Automation으로 '지금 몇 % 위치 · 한 화면이 전체의 몇 %'를 알려 줌 → 그림 맞추기 대신 숫자로 정확히 붙임.
         // 내리기도 SetScrollPercent(마우스·키보드 안 씀). 그림 맞추기는 ±12px 안에서 조금 고치기만.
         static bool posMode; static System.Windows.Automation.AutomationElement posEl; static System.Windows.Automation.ScrollPattern posSp;
@@ -2610,7 +3105,7 @@ namespace CheokCheok
             area = a; strips = new List<Bitmap>(); top = bottom = -1; total = 0; frames = 1; stopWhy = null; retries = 0; backs = 0; backing = false; lost = 0;
             string how = Store.Get("캡처.긴화면방식", "부드럽게");
             manual = how != "자동";   // 직접 = 사용자가 휠로 내리는 대로 따라 찍기
-            smooth = false; if (how == "부드럽게") manual = true;   // 부드럽게(연속 내리기) 시험 실패(애니메이션 중 장은 번져 못 맞춤) → 직접 방식을 작게 자주로 씀 // 11/30 사용자 의견 → 조금씩 계속 내리며 장마다 위·아래 어느 쪽이든 맞춤
+            smooth = false; if (how == "부드럽게") manual = true;   // 부드럽게(연속 내리기)는 애니메이션 중 번짐이 있어 직접 방식을 작게 자주 찍어 위·아래로 맞춤
             prev = Grab(); Sig(prev, out prevSig, out prevFlat, out prevLum);
             float scale = 1f; try { scale = (float)MultiMon.ScaleAt(new Point(a.X + a.Width / 2, a.Y + a.Height / 2)); } catch { }   // 고른 곳이 있는 모니터 배율(화면 전체 DC 아님)
             int step = (int)(100 * scale);                               // 휠 한 칸 ≈ 100px(웹 기준)
@@ -2618,7 +3113,7 @@ namespace CheokCheok
             expected = notches * step; wheel = 40;   // 처음엔 조금만(엣지는 한 칸에 화면 대부분을 내려서) → 얼마나 내려갔는지 보고 맞춤
             oldCursor = Cursor.Position;
             ShowBadge(); ShowFrame();
-            string spd = Store.Get("캡처.긴화면속도", "보통"); fastMode = spd != "보통";   // 11/30 사용자 의견 · 한 번에 고른 높이의 몇 %를 내릴지(겹치는 부분이 줄면 이어 붙일 곳 찾기가 어려워짐)
+            string spd = Store.Get("캡처.긴화면속도", "보통"); fastMode = spd != "보통";   // 한 번에 고른 높이의 몇 %를 내릴지(겹치는 부분이 줄면 이어 붙일 곳 찾기가 어려워짐)
             speedFrac = spd == "아주 빠름" ? 0.6 : spd == "빠름" ? 0.4 : 0.2;   // 보통 = 한 번에 고른 높이의 20%(조금씩 자주 · 겹침이 넉넉해 잘 안 잃음)
             smFrac = spd == "아주 빠름" ? 0.14 : spd == "빠름" ? 0.09 : 0.05;
             pos = 0; smLost = 0; sentUnits = 0; pxPerUnit = 0; lastAbsShift = 0; noMove = 0; deadRun = 0; lastUserWheel = Environment.TickCount - 10000;
@@ -2647,7 +3142,7 @@ namespace CheokCheok
             if (code >= 0 && (msg == 0x0201 || msg == 0x0202))   // 고른 곳 안을 누르면 = 여기까지(누른 것은 뒤 창으로 안 보냄)
             {
                 Hook.MS m = (Hook.MS)Marshal.PtrToStructure(l, typeof(Hook.MS));
-                if (m.extra != (IntPtr)0xC4EC && area.Contains(m.x, m.y) && !usePost) { if (msg == 0x0201) reqStop = "끝"; return (IntPtr)1; }   // 마우스 자유 모드에선 칸 안 클릭이 그대로 페이지로(11/30 사용자 클릭하다 끝나 버림) → 끝은 아래 표 [끝내기]·Enter
+                if (m.extra != (IntPtr)0xC4EC && area.Contains(m.x, m.y) && !usePost) { if (msg == 0x0201) reqStop = "끝"; return (IntPtr)1; }   // 마우스 자유 모드에선 칸 안 클릭이 그대로 페이지로 전달 → 끝은 아래 표 [끝내기]·Enter
             }
             if (code >= 0 && msg == 0x020A)
             {
@@ -3125,12 +3620,23 @@ namespace CheokCheok
                     if (p == 0) { all = part; saved = f; } else part.Dispose();
                 }
                 bool copied = CaptureForm.Copy(all);
+                // 9차 · 이어붙인 자리(장과 장 사이)의 세로 위치를 알림 미리보기에 알려 줘요
+                var seamAt = new List<int>(); int acc = 0;
+                for (int i = 0; i < strips.Count - 1; i++) { acc += strips[i].Height; if (acc < all.Height) seamAt.Add(acc); }
                 string msg = "긴 화면 " + frames + "장 → " + total + "px" + (parts > 1 ? " (" + parts + "개 파일로 나눔)" : "") + " · " + (stopWhy ?? "끝") + "\n" +
-                    (saved != null ? (parts > 1 ? "첫 장을 복사하고 모두 파일로 저장했어요 (눌러서 폴더 열기)" : "복사하고 파일로도 저장했어요 (눌러서 폴더 열기)") : "복사했어요. 붙일 곳에서 Ctrl+V 하세요.");
+                    (saved != null ? (parts > 1 ? "첫 장을 복사하고 모두 파일로 저장했어요 (아래 [폴더 열기])" : "복사하고 파일로도 저장했어요 (아래 [폴더 열기])") : "복사했어요. 붙일 곳에서 Ctrl+V 하세요.");
                 Action open = null;
-                if (saved != null) { string f = saved; open = delegate { try { Process.Start("explorer.exe", "/select,\"" + f + "\""); } catch { } }; }
-                if (Store.GetBool("캡처미리보기", true)) Toast.ShowImage(msg, all, open, copied || saved != null);
-                else { if (copied || saved != null) Toast.Done(msg, open); else Toast.Show(msg, open); all.Dispose(); }
+                if (VisualFx.CaptureCardOn)
+                {
+                    CaptureCardFx.Show(all, msg, saved, copied);
+                }
+                else if (Store.GetBool("캡처미리보기", true))
+                {
+                    SeamGlow.PendingSeams = seamAt.Count > 0 ? seamAt.ToArray() : null; SeamGlow.PendingHeight = all.Height;
+                    Toast.ShowImage(msg, all, open, copied || saved != null, saved);
+                    SeamGlow.PendingSeams = null;
+                }
+                else { if (saved != null) Toast.Saved(msg, saved, null, open); else if (copied) Toast.Done(msg, open); else Toast.Show(msg, open); all.Dispose(); }
                 Store.Log("긴 화면 캡처 " + frames + "장 " + total + "px " + (stopWhy ?? ""));
             }
             catch (Exception ex) { Store.Log("긴 화면 캡처 " + ex.Message); Toast.Show("긴 화면을 붙이다가 문제가 생겼어요."); }
@@ -3282,39 +3788,53 @@ namespace CheokCheok
         static bool busy;
         internal const string LangHelp = "Windows 설정 > 시간 및 언어 > 언어 및 지역 > 한국어 > 언어 옵션에서 '광학 문자 인식'(또는 기본 입력 언어 팩)을 받아 주세요.";
 
+        // 끝났다는 신호를 기다려요 (5ms마다 확인하던 것보다 바로 깨어나요)
         static T Wait<T>(Windows.Foundation.IAsyncOperation<T> op)
         {
-            var sw = Stopwatch.StartNew();
-            while (op.Status == Windows.Foundation.AsyncStatus.Started)
+            using (var done = new ManualResetEventSlim(false))
             {
-                if (sw.ElapsedMilliseconds > 20000) { try { op.Cancel(); } catch { } throw new TimeoutException("시간이 너무 오래 걸렸어요"); }
-                Thread.Sleep(5);
+                op.Completed = delegate { try { done.Set(); } catch { } };
+                if (!done.Wait(20000)) { try { op.Cancel(); } catch { } throw new TimeoutException("시간이 너무 오래 걸렸어요"); }
             }
             if (op.Status != Windows.Foundation.AsyncStatus.Completed) throw op.ErrorCode ?? new Exception(op.Status.ToString());
             return op.GetResults();
         }
 
+        // 글자 읽기 엔진은 한 번 만든 걸 계속 써요 (매번 언어 찾고 만들던 시간 절약)
+        static readonly object engLock = new object();
+        static Windows.Media.Ocr.OcrEngine cachedEng;
+        static bool cachedKorean;
+        static Windows.Media.Ocr.OcrEngine GetEngine(out bool korean)
+        {
+            lock (engLock)
+            {
+                if (cachedEng == null)
+                {
+                    Windows.Media.Ocr.OcrEngine eng = null; bool ko = false;
+                    foreach (var l in Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages)
+                        if (l.LanguageTag.StartsWith("ko", StringComparison.OrdinalIgnoreCase)) { eng = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(l); ko = eng != null; break; }
+                    if (eng == null) eng = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+                    cachedEng = eng; cachedKorean = ko;
+                }
+                korean = cachedKorean;
+                return cachedEng;
+            }
+        }
+
+        // 준비한 그림 (PNG로 압축했다 풀지 않고 점 값 그대로 넘겨요)
+        internal sealed class Pixels { internal byte[] Data; internal int W, H, SrcW, SrcH, Scale; }
+
         // 결과: 읽은 글 (언어가 없으면 null)
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        internal static string Recognize(byte[] png, out bool korean)
+        internal static string RecognizePixels(Pixels px, out bool korean)
         {
-            korean = false;
-            Windows.Media.Ocr.OcrEngine eng = null;
-            foreach (var l in Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages)
-                if (l.LanguageTag.StartsWith("ko", StringComparison.OrdinalIgnoreCase)) { eng = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(l); korean = eng != null; break; }
-            if (eng == null) eng = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
-            if (eng == null) return null;
-            using (var ms = new Windows.Storage.Streams.InMemoryRandomAccessStream())
+            var eng = GetEngine(out korean);
+            if (eng == null) { korean = false; return null; }
+            using (var w = new Windows.Storage.Streams.DataWriter())
             {
-                using (var w = new Windows.Storage.Streams.DataWriter(ms))
-                {
-                    w.WriteBytes(png);
-                    Wait(w.StoreAsync());
-                    w.DetachStream();
-                }
-                ms.Seek(0);
-                var dec = Wait(Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(ms));
-                using (var bmp = Wait(dec.GetSoftwareBitmapAsync()))
+                w.WriteBytes(px.Data);
+                var buf = w.DetachBuffer();
+                using (var bmp = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(buf, Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, px.W, px.H, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied))
                 {
                     var r = Wait(eng.RecognizeAsync(bmp));
                     var lines = new List<string>();
@@ -3324,51 +3844,249 @@ namespace CheokCheok
             }
         }
 
-        internal static byte[] Prepare(Bitmap part)
+        // 호환용: PNG 바이트 배열로 직접 시험할 때 (단일 Recognize 이름 유지)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        internal static string Recognize(byte[] png, out bool korean)
         {
-            // 작은 글자는 2배로 키우면 더 잘 읽어요 (OCR 최대 크기 안에서)
-            int scale = part.Height < 60 && part.Width * 2 < 9000 ? 2 : 1;
-            int w = Math.Min(part.Width * scale, 9000), h = Math.Min(part.Height * scale, 9000);
-            using (Bitmap big = new Bitmap(w, h))
-            using (MemoryStream ms = new MemoryStream())
-            {
-                using (Graphics g = Graphics.FromImage(big))
-                {
-                    g.Clear(Color.White);
-                    g.InterpolationMode = scale > 1 ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
-                    g.DrawImage(part, new Rectangle(0, 0, part.Width * scale, part.Height * scale));
-                }
-                big.Save(ms, ImageFormat.Png);
-                return ms.ToArray();
-            }
+            using (var ms = new MemoryStream(png))
+            using (var bmp = new Bitmap(ms))
+                return OcrEnsemble.RecognizeBest(bmp, out korean);
         }
 
-        internal static void ReadToClipboard(Bitmap part)
+        // 글자 크기·영역 크기에 맞춰 자동 확대 배율을 정해요 (여러 줄 문단도 3배까지 키워 ㅊ·ㅍ·ㅋ·ㅌ 획이 뭉개지지 않게)
+        internal static int ScaleFor(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return 1;
+            long area = (long)width * height;
+            int s = 3;
+            if (area > 3500000) s = 1;
+            else if (area > 1200000) s = 2;
+            while (s > 1 && (width * s > 3600 || height * s > 3600)) s--;
+            return s;
+        }
+
+        // 어떻게 뽑는지 알려 주는 짧은 글 (보여 주기만 해요 · 읽는 결과와 설정은 바꾸지 않아요)
+        internal static string AreaText(int w, int h) { return "영역 " + w + "×" + h + "칸"; }
+        internal static string PreviewLine(int w, int h)
+        {
+            int sc = ScaleFor(w, h);
+            return "방식: Windows 내장 글자 읽기(인터넷 안 써요) · " + AreaText(w, h) + (sc > 1 ? " · " + sc + "배로 키워 읽어요" : "");
+        }
+        internal static string ResultLine(int w, int h, bool korean)
+        {
+            int sc = ScaleFor(w, h);
+            return "뽑은 방식: Windows 내장 · " + (korean ? "한국어" : "다른 언어") + " · " + AreaText(w, h) + (sc > 1 ? " · " + sc + "배 확대" : "");
+        }
+        internal static string ResultLineUia(int w, int h)
+        {
+            return "뽑은 방식: 화면 원본 글자 바로 추출(100%) · " + AreaText(w, h);
+        }
+
+        static byte[] CopyBgra(Bitmap bmp)
+        {
+            int w = bmp.Width, h = bmp.Height;
+            var bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                byte[] data = new byte[w * 4 * h];
+                if (bd.Stride == w * 4) System.Runtime.InteropServices.Marshal.Copy(bd.Scan0, data, 0, data.Length);
+                else for (int y = 0; y < h; y++) System.Runtime.InteropServices.Marshal.Copy(new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), data, y * w * 4, w * 4);
+                return data;
+            }
+            finally { bmp.UnlockBits(bd); }
+        }
+
+        static int OtsuThreshold(byte[] lum, out int minV, out int maxV)
+        {
+            int n = lum.Length;
+            int[] hist = new int[256];
+            minV = 255; maxV = 0;
+            for (int i = 0; i < n; i++) { byte v = lum[i]; hist[v]++; if (v < minV) minV = v; if (v > maxV) maxV = v; }
+            double sumAll = 0; for (int i = 0; i < 256; i++) sumAll += (double)i * hist[i];
+            double sumB = 0; int wB = 0; double maxVar = -1; int thresh = 128;
+            for (int t = 0; t < 256; t++)
+            {
+                wB += hist[t]; if (wB == 0) continue;
+                int wF = n - wB; if (wF == 0) break;
+                sumB += (double)t * hist[t];
+                double mB = sumB / wB, mF = (sumAll - sumB) / wF;
+                double var = (double)wB * wF * (mB - mF) * (mB - mF);
+                if (var > maxVar) { maxVar = var; thresh = t; }
+            }
+            return thresh;
+        }
+
+        // 확대 전에 흑백 변환 + 어두운 배경 자동 반전(중앙값 밝기 < 128) → ClearType 색 번짐과 다크 테마 획 손실을 줄여요
+        static Bitmap PrepareGraySource(Bitmap src, out bool lowContrast)
+        {
+            int w = src.Width, h = src.Height;
+            byte[] raw = CopyBgra(src);
+            int n = w * h;
+            byte[] lum = new byte[n];
+            int[] hist = new int[256];
+            int minV = 255, maxV = 0;
+            for (int i = 0, o = 0; i < n; i++, o += 4)
+            {
+                int v = (raw[o + 2] * 77 + raw[o + 1] * 150 + raw[o] * 29) >> 8;
+                lum[i] = (byte)v;
+                hist[v]++;
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+            }
+            lowContrast = (maxV - minV) < 25;
+            int half = n / 2, acc = 0, median = 255;
+            for (int i = 0; i < 256; i++) { acc += hist[i]; if (acc >= half) { median = i; break; } }
+            if (!lowContrast && median < 128)
+                for (int i = 0; i < n; i++) lum[i] = (byte)(255 - lum[i]);
+            for (int i = 0, o = 0; i < n; i++, o += 4)
+            {
+                byte v = lum[i];
+                raw[o] = v; raw[o + 1] = v; raw[o + 2] = v; raw[o + 3] = 255;
+            }
+            Bitmap dst = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var bd = dst.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try
+            {
+                if (bd.Stride == w * 4) System.Runtime.InteropServices.Marshal.Copy(raw, 0, bd.Scan0, raw.Length);
+                else for (int y = 0; y < h; y++) System.Runtime.InteropServices.Marshal.Copy(raw, y * w * 4, new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), w * 4);
+            }
+            finally { dst.UnlockBits(bd); }
+            return dst;
+        }
+
+        internal static Pixels Prepare(Bitmap part)
+        {
+            int scale = ScaleFor(part.Width, part.Height);
+            int pad = scale > 1 ? 16 : 8;
+            bool lowContrast;
+            byte[] data;
+            int w, h;
+            using (Bitmap gray = PrepareGraySource(part, out lowContrast))
+            {
+                int sw = Math.Min(gray.Width * scale, 9000);
+                int sh = Math.Min(gray.Height * scale, 9000);
+                w = Math.Min(sw + pad * 2, 9000);
+                h = Math.Min(sh + pad * 2, 9000);
+                int drawW = Math.Max(1, Math.Min(sw, w - pad));
+                int drawH = Math.Max(1, Math.Min(sh, h - pad));
+                using (Bitmap big = new Bitmap(w, h, PixelFormat.Format32bppPArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(big))
+                    {
+                        g.Clear(Color.White);
+                        g.InterpolationMode = scale > 1 ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(gray, new Rectangle(pad, pad, drawW, drawH));
+                    }
+                    data = CopyBgra(big);
+                }
+            }
+            // 부드러운 Otsu 대비 보정(Δ+10, ±20): 한글 ㅊ·ㅍ·ㅋ·ㅌ의 얇은 획을 또렷하게 살리면서 바탕 잡음은 하얗게 정리해요
+            if (!lowContrast)
+            {
+                int n = w * h;
+                byte[] lum = new byte[n];
+                for (int i = 0, o = 0; i < n; i++, o += 4) lum[i] = data[o];
+                int minV, maxV;
+                int t = OtsuThreshold(lum, out minV, out maxV);
+                if (maxV - minV >= 25)
+                {
+                    int center = Math.Max(16, Math.Min(245, t + 10));
+                    int lo = Math.Max(0, center - 20), hi = Math.Min(255, center + 20);
+                    int span = Math.Max(1, hi - lo);
+                    byte[] map = new byte[256];
+                    for (int i = 0; i < 256; i++)
+                        map[i] = i <= lo ? (byte)0 : i >= hi ? (byte)255 : (byte)((i - lo) * 255 / span);
+                    for (int i = 0, o = 0; i < n; i++, o += 4)
+                    {
+                        byte v = map[lum[i]];
+                        data[o] = v; data[o + 1] = v; data[o + 2] = v; data[o + 3] = 255;
+                    }
+                }
+            }
+            return new Pixels { Data = data, W = w, H = h, SrcW = part.Width, SrcH = part.Height, Scale = scale };
+        }
+
+        // 시험용: 그림 한 장 → 글 (실제 흐름과 같은 길)
+        internal static string Run(Bitmap part, out bool korean) { return OcrEnsemble.RecognizeBest(part, out korean); }
+
+        internal static void ReadToClipboard(Bitmap part) { Read(part, Rectangle.Empty, false, false); }
+
+        internal static void ReadToClipboard(Bitmap part, object areaOrNote)
+        {
+            if (areaOrNote is bool) Read(part, Rectangle.Empty, false, (bool)areaOrNote);
+            else if (areaOrNote is Rectangle) Read(part, (Rectangle)areaOrNote, false, false);
+            else Read(part, Rectangle.Empty, false, false);
+        }
+
+        internal static void ReadToClipboard(Bitmap part, Rectangle area, bool note) { Read(part, area, false, note); }
+
+        internal static void ReadDocument(Bitmap part, Rectangle area) { Read(part, area, true, false); }
+
+        static void Read(Bitmap part, Rectangle area, bool document, bool note)
         {
             if (busy) { part.Dispose(); Toast.Show("앞의 글자 뽑기가 아직 끝나지 않았어요."); return; }
-            byte[] png;
-            try { png = Prepare(part); }
-            catch (Exception ex) { Store.Log("OCR 준비 " + ex.Message); Toast.Show("글자 뽑기 준비 중 문제가 생겼어요."); return; }
-            finally { part.Dispose(); }
+            int srcW = part.Width, srcH = part.Height;
+            string[] fields = document ? DocumentCards.ConfiguredFields() : null;
+            string how = !document && note ? ResultLine(srcW, srcH, true) : null;
+            string howOther = !document && note ? ResultLine(srcW, srcH, false) : null;
             busy = true;
+            if (!document && note) Toast.Show("글자 뽑는 중…\n" + PreviewLine(srcW, srcH));
+            OcrLaserFx.Start(area);
             SynchronizationContext ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             Thread th = new Thread(delegate()
             {
-                string text = null, error = null; bool korean = false;
-                try { text = Recognize(png, out korean); }
+                string text = null, error = null; bool korean = false; bool usedUia = false;
+                int count = 0;
+                string saveError = null;
+                try
+                {
+                    using (part)
+                    {
+                        string uiaText; int uiaMs;
+                        if (!area.IsEmpty && OcrHybridUia.TryExtract(area, out uiaText, out uiaMs))
+                        {
+                            text = uiaText; korean = true; usedUia = true;
+                        }
+                        else
+                        {
+                            text = OcrEnsemble.RecognizeBest(part, out korean);
+                        }
+                    }
+                    if (document && !string.IsNullOrEmpty(text))
+                    {
+                        var values = DocumentCards.Extract(text, fields);
+                        count = values.Count;
+                        if (count > 0)
+                        {
+                            try { DocumentCards.Save(values); }
+                            catch (IOException) { saveError = "명함함에 저장하지 못했어요. 다시 시도해 주세요."; }
+                            catch (UnauthorizedAccessException) { saveError = "명함함에 저장할 권한이 없어요."; }
+                        }
+                    }
+                }
                 catch (Exception ex) { error = ex.Message; }
-                ui.Post(delegate { busy = false; Deliver(text, korean, error); }, null);
+                ui.Post(delegate
+                {
+                    busy = false;
+                    OcrLaserFx.Finish();
+                    string finalHow = usedUia ? (!document && note ? ResultLineUia(srcW, srcH) : null) : (korean ? how : howOther);
+                    if (!document || error != null || string.IsNullOrEmpty(text)) Deliver(text, korean, error, finalHow);
+                    else if (saveError != null) Toast.Show(saveError);
+                    else if (count == 0) Toast.Show("정한 항목을 찾지 못했어요. 항목 이름과 값이 함께 나오도록 찍어 보세요.");
+                    else Toast.Done("항목 " + count + "개를 명함함에 저장했어요.");
+                }, null);
             });
             th.IsBackground = true;
             th.SetApartmentState(ApartmentState.MTA);
             th.Start();
         }
 
-        static void Deliver(string text, bool korean, string error)
+        internal static void Deliver(string text, bool korean, string error, string howLine = null)
         {
             if (error != null) { Store.Log("OCR " + error); Toast.Show("글자를 읽지 못했어요: " + error); return; }
             if (text == null) { Toast.Show("이 PC에 글자 읽기 언어가 없어요.\n" + LangHelp); return; }
-            if (text.Length == 0) { Toast.Show("고른 곳에서 글자를 찾지 못했어요. 조금 더 넓게 골라 보세요."); return; }
+            if (text.Length == 0) { Toast.Show("고른 곳에서 글자를 찾지 못했어요. 조금 더 넓게 골라 보세요." + (howLine != null ? "\n" + howLine : "")); return; }
             for (int i = 0; i < 5; i++)
             {
                 try { Clipboard.SetText(text); break; }
@@ -3376,6 +4094,7 @@ namespace CheokCheok
             }
             string preview = text.Length > 60 ? text.Substring(0, 60) + "…" : text;
             Toast.Done("글자 " + text.Length + "자를 복사했어요. Ctrl+V 로 붙이세요.\n" + preview +
+                (howLine != null ? "\n" + howLine : "") +
                 (korean ? "" : "\n(한국어 글자 읽기가 없어 다른 언어로 읽었어요. " + LangHelp + ")"));
         }
     }
@@ -3601,7 +4320,7 @@ namespace CheokCheok
             Location = new Point(screenPos.X - 3, screenPos.Y - 3);
             ContextMenuStrip m = new ContextMenuStrip { Font = Theme.Font(10f) };
             m.Items.Add("복사하기", null, delegate { if (CaptureForm.Copy(this.img)) Toast.Done("복사했어요."); else Toast.Show("복사하지 못했어요."); });
-            m.Items.Add("파일로 저장하기", null, delegate { string f = CaptureForm.SaveFile(this.img); if (f != null) Toast.Done("저장했어요.\n" + f); });
+            m.Items.Add("파일로 저장하기", null, delegate { string f = CaptureForm.SaveFile(this.img); if (f != null) Toast.Saved("저장했어요.", f); });
             m.Items.Add("원래 크기로", null, delegate { zoom = 1f; ApplySize(); });
             m.Items.Add("반투명 켜기/끄기", null, delegate { faded = !faded; Opacity = faded ? 0.55 : 1.0; });
             m.Items.Add(new ToolStripSeparator());
@@ -3663,6 +4382,7 @@ namespace CheokCheok
             Color.FromArgb(70, 180, 255), Color.FromArgb(255, 60, 60) };
         static readonly string[] ColorNames = { "노랑", "연두", "분홍", "하늘", "빨강" };
         int colorIdx, width;
+        readonly int openColor, openWidth;   // 열 때 값(닫을 때 달라진 것만 저장)
 
         public bool PassMode { get { return passMode; } }
 
@@ -3674,6 +4394,7 @@ namespace CheokCheok
             int.TryParse(Store.Get("형광펜색", "0"), out colorIdx);
             if (colorIdx < 0 || colorIdx >= Colors.Length) colorIdx = 0;
             if (!int.TryParse(Store.Get("형광펜굵기", "18"), out width)) width = 18;
+            openColor = colorIdx; openWidth = width;
             render.Interval = 16;
             render.Tick += delegate { if (dirty) { dirty = false; Render(); } };
             render.Start();
@@ -3822,7 +4543,6 @@ namespace CheokCheok
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             width = Math.Max(4, Math.Min(60, width + (e.Delta > 0 ? 2 : -2)));
-            Store.Set("형광펜굵기", width.ToString());
             dirty = true;
         }
         protected override void OnKeyDown(KeyEventArgs e)
@@ -3831,10 +4551,19 @@ namespace CheokCheok
             if (k == Keys.Escape) Close();
             else if (stamps.Key(e)) dirty = true;
             else if (k == Keys.Enter) SetPass(true);
-            else if (k >= Keys.D1 && k <= Keys.D5) { colorIdx = k - Keys.D1; Store.Set("형광펜색", colorIdx.ToString()); dirty = true; }
-            else if (k >= Keys.NumPad1 && k <= Keys.NumPad5) { colorIdx = k - Keys.NumPad1; Store.Set("형광펜색", colorIdx.ToString()); dirty = true; }
+            else if (k >= Keys.D1 && k <= Keys.D5) { colorIdx = k - Keys.D1; dirty = true; }
+            else if (k >= Keys.NumPad1 && k <= Keys.NumPad5) { colorIdx = k - Keys.NumPad1; dirty = true; }
             else if (k == Keys.Z && e.Control) { if (strokes.Count > 0) strokes.RemoveAt(strokes.Count - 1); dirty = true; }
             else if (k == Keys.Delete) { strokes.Clear(); dirty = true; }
+        }
+        // 휠·숫자키마다 저장하면 자동 보관본이 그만큼 생겨 예전 것이 밀려나요 → 닫을 때 한 번만
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            var changed = new Dictionary<string, string>();
+            if (colorIdx != openColor) changed["형광펜색"] = colorIdx.ToString();
+            if (width != openWidth) changed["형광펜굵기"] = width.ToString();
+            if (changed.Count > 0) SettingsDraft.Outside(delegate { Store.SetMany(changed); });
+            base.OnFormClosed(e);
         }
         protected override void Dispose(bool d) { if (d) render.Dispose(); base.Dispose(d); }
     }
@@ -3844,19 +4573,28 @@ namespace CheokCheok
     {
         public AlarmPopup(string msg, string time, Action<int> snooze)
         {
+            // 12/17 다듬기: 글자 크기(배율)를 따라 커지고, 메시지 길이만큼 창 높이를 맞춰요. 아래에 '다시 알려 줘' 설명 한 줄.
+            float z = Theme.Zoom;
             Text = "척척 알리미"; FormBorderStyle = FormBorderStyle.FixedToolWindow; TopMost = true; ShowInTaskbar = true;
-            StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Back; Font = Theme.Font(11f);
-            ClientSize = new Size(440, 230);
-            Label t = new Label { Text = "⏰ " + time, Font = Theme.Bold(12f), ForeColor = Theme.AccentText, AutoSize = false, Bounds = new Rectangle(20, 16, 400, 30) };
-            Label m = new Label { Text = msg, Font = Theme.Bold(15f), ForeColor = Theme.Ink, AutoSize = false, Bounds = new Rectangle(20, 50, 400, 110) };
-            Button ok = Ui.MainButton("확인", new Rectangle(20, 172, 190, 40));
+            StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Back; Font = Theme.Font(11f * z);
+            int w = (int)(440 * z), pad = (int)(20 * z), inner = w - pad * 2;
+            Font msgFont = Theme.Bold(15f * z);
+            int msgH = TextRenderer.MeasureText(msg, msgFont, new Size(inner, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 6;
+            msgH = Math.Max((int)(48 * z), Math.Min(msgH, (int)(220 * z)));
+            Label t = new Label { Text = "⏰ " + time, Font = Theme.Bold(12f * z), ForeColor = Theme.AccentText, AutoSize = false, Bounds = new Rectangle(pad, (int)(16 * z), inner, (int)(30 * z)) };
+            Label m = new Label { Text = msg, Font = msgFont, ForeColor = Theme.Ink, AutoSize = false, UseMnemonic = false, Bounds = new Rectangle(pad, t.Bottom + (int)(6 * z), inner, msgH) };
             int snoozeMin;
             if (!int.TryParse(Store.Get("다시알림분", "5"), out snoozeMin) || snoozeMin < 1) snoozeMin = 5;
-            Button later = Ui.SubButton(snoozeMin + "분 뒤 다시 알려 줘", new Rectangle(230, 172, 190, 40));
+            int bw = (inner - (int)(12 * z)) / 2, bh = (int)(40 * z), by = m.Bottom + (int)(18 * z);
+            Button ok = Ui.MainButton("확인", new Rectangle(pad, by, bw, bh));
+            Button later = Ui.SubButton(snoozeMin + "분 뒤 다시 알려 줘", new Rectangle(pad + bw + (int)(12 * z), by, bw, bh));
+            Label hint = new Label { Text = "[확인] 창만 닫아요 · [다시 알려 줘] " + snoozeMin + "분 뒤에 또 떠요 (설정 › 알리미에서 분 바꾸기)", Font = Theme.Font(9f * z),
+                ForeColor = Theme.Sub, AutoSize = false, UseMnemonic = false, Bounds = new Rectangle(pad, by + bh + (int)(10 * z), inner, (int)(36 * z)) };
+            ClientSize = new Size(w, hint.Bottom + (int)(10 * z));
             ok.Click += delegate { Close(); };
             later.Click += delegate { snooze(snoozeMin); Close(); };
-            Controls.AddRange(new Control[] { t, m, ok, later });
-            AcceptButton = ok;
+            Controls.AddRange(new Control[] { t, m, ok, later, hint });
+            AcceptButton = ok; CancelButton = ok;   // Enter·Esc = 확인
         }
     }
 
@@ -3896,67 +4634,6 @@ namespace CheokCheok
         }
     }
 
-    static class UiIcon
-    {
-        static readonly string[] keywords = {
-            "재시작|다시 보기|되돌리기|켜 두기|다시 켜기", "끝내기|닫기", "지우기|비우기", "녹화", "멈춤",
-            "캡처|찍어|뒤 찍기", "형광펜|그어", "단축키", "추가", "알림|알리미", "날짜",
-            "금액|숫자 넣는", "복사", "문장", "매크로|실행", "폴더", "바꾸기",
-            "설정", "열기|열어", "이전", "다음|가 보기", "시작하기", "확인|정하기|다 됐|합계|꺼짐 방지"
-        };
-        static readonly string[] glyphs = {
-            "\uE72C", "\uE8BB", "\uE74D", "\uE7C8", "\uE71A", "\uE722", "\uE70F", "\uE765",
-            "\uE710", "\uEA8F", "\uE787", "\uE8EF", "\uE8C8", "\uE8A5", "\uE768", "\uE8B7",
-            "\uE70F", "\uE713", "\uE8A7", "\uE72B", "\uE72A", "\uE80F", "\uE73E"
-        };
-        static readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>();
-
-        public static Bitmap For(string label, Color color, int size)
-        {
-            int index = Array.FindIndex(keywords, pattern => pattern.Split('|').Any(label.Contains));
-            return Glyph(index < 0 ? "\uE946" : glyphs[index], color, size);
-        }
-
-        // Windows 에 든 아이콘 글꼴(Segoe MDL2 Assets) 한 글자
-        public static Bitmap Glyph(string glyph, Color color, int size)
-        {
-            string key = glyph + color.ToArgb() + "/" + size;
-            Bitmap image;
-            if (!cache.TryGetValue(key, out image))
-            {
-                image = new Bitmap(size, size);
-                using (Bitmap canvas = new Bitmap(size + 8, size + 8))
-                {
-                    using (Graphics g = Graphics.FromImage(canvas))
-                    using (Font f = new Font("Segoe MDL2 Assets", size - 2, GraphicsUnit.Pixel))
-                    using (SolidBrush brush = new SolidBrush(color))
-                    using (StringFormat format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    {
-                        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                        g.DrawString(glyph, f, brush, new RectangleF(0, 0, canvas.Width, canvas.Height), format);
-                    }
-
-                    // Font bearings include blank space. Align the painted pixels.
-                    int left = canvas.Width, top = canvas.Height, right = -1, bottom = -1;
-                    for (int y = 0; y < canvas.Height; y++)
-                    for (int x = 0; x < canvas.Width; x++)
-                    {
-                        if (canvas.GetPixel(x, y).A < 16) continue;
-                        left = Math.Min(left, x); top = Math.Min(top, y);
-                        right = Math.Max(right, x); bottom = Math.Max(bottom, y);
-                    }
-                    if (right >= left)
-                    {
-                        using (Graphics g = Graphics.FromImage(image))
-                            g.DrawImageUnscaled(canvas, (size - (right - left + 1)) / 2 - left,
-                                (size - (bottom - top + 1)) / 2 - top);
-                    }
-                }
-                cache.Add(key, image);
-            }
-            return image;
-        }
-    }
 
     public static class Ui
     {
@@ -4092,152 +4769,143 @@ namespace CheokCheok
             }
             return hits;
         }
+
+        // 12/16 '비어 있는 키' 판단 기준
+        //  빼는 것: 척척이 쓰는 키(이 기능의 지금 키 · 다른 기능 · 저장한 매크로 키) · 널리 알려진 프로그램 키(Known) ·
+        //           지금 등록이 안 되는 키(Windows 나 켜져 있는 프로그램이 잡고 있음)
+        //  따로 표시: Win 이 들어간 조합(Microsoft 안내: Win 키 조합은 운영체제 몫) · F12(Windows 디버거 예약) · PrintScreen(Windows 캡처)
+        //  알 수 없는 것: 다른 프로그램 '안에서만' 쓰는 단축키 → 화면에 한 줄로 알림
+        public static bool WindowsOwned(uint mods, Keys key) { return (mods & Native.MOD_WIN) != 0 || key == Keys.F12 || key == Keys.PrintScreen; }
+
+        // modSets x keys 중 비어 있는 것. 숫자 줄(self.Digits)은 keys 를 안 보고 숫자 10개가 모두 비어야 해요.
+        public static List<string> Free(IntPtr handle, HotkeyDef self, uint[] modSets, Keys[] keys)
+        {
+            var used = new List<Combo>();
+            foreach (HotkeyDef d in Hotkeys.All) used.AddRange(Expand(d.Current, d.Digits));
+            MacroBook book = HelpKey.Book == null ? null : HelpKey.Book();
+            if (book != null) foreach (Macro m in book.Items) if (m.Steps.Count > 0) used.AddRange(Expand(m.Hotkey, false));
+            var free = new List<string>();
+            foreach (uint mods in modSets)
+                foreach (Keys key in self.Digits ? new[] { Keys.None } : keys)
+                {
+                    string value = Hotkeys.Format(mods, key);
+                    uint stepMods; Keys stepKey;
+                    if (self.Id == "macro_next" && !MacroTriggers.StepKey(value, out stepMods, out stepKey)) continue;
+                    if (Expand(value, self.Digits).Intersect(used).Any() || Common(value, self.Digits).Count > 0) continue;
+                    if (Outside(handle, value, self.Digits).Count == 0) free.Add(value);
+                }
+            return free;
+        }
     }
 
-    // ───────────────────────── 단축키 바꾸기 창 ─────────────────────────
-    public class KeyCaptureForm : Form
+    // ───────────────────────── 비어 있는 키 목록 ─────────────────────────
+    public class FreeKeyListForm : Form
     {
-        public string Result;          // null = 취소, "" = 끄기
-        public List<string> TurnOff = new List<string>();   // 겹쳐서 끌 다른 기능 Id
-        HotkeyDef def;
-        Label show, status;
-        Button save;
-        string pending;
+        internal const string OtherPrograms = "ℹ 다른 프로그램 안에서만 쓰는 단축키는 알 수 없어요. 정하면 그 프로그램의 원래 기능이 가려질 수 있어요.";
+        internal const string WindowsNote = "Windows가 쓰는 키라 안 될 수 있음";
+        public string Picked;   // null = 안 고름
+        readonly List<string>[] pages;
+        readonly Button[] tabs;
+        readonly ListBox list;
+        readonly Button pick;
 
-        public KeyCaptureForm(HotkeyDef def)
+        public FreeKeyListForm(HotkeyDef def, IntPtr handle)
         {
-            this.def = def;
-            Text = "단축키 바꾸기"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterParent; BackColor = Theme.Back; Font = Theme.Font(10f); KeyPreview = true;
-            ClientSize = new Size(480, 372);
-            Label a = new Label { Text = def.Label, Font = Theme.Bold(11.5f), Bounds = new Rectangle(20, 16, 440, 26) };
-            Label b = new Label
+            Text = "비어 있는 단축키"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent; BackColor = Theme.Back; ForeColor = Theme.Ink; Font = Theme.Font(10f);
+            ClientSize = new Size(480, 500);
+
+            uint c = Native.MOD_CONTROL, a = Native.MOD_ALT, s = Native.MOD_SHIFT, w = Native.MOD_WIN;
+            var keys = new List<Keys>();
+            for (Keys k = Keys.A; k <= Keys.Z; k++) keys.Add(k);
+            for (Keys k = Keys.D0; k <= Keys.D9; k++) keys.Add(k);
+            for (Keys k = Keys.F1; k <= Keys.F12; k++) keys.Add(k);
+            var alone = new List<Keys> { Keys.Pause, Keys.Scroll, Keys.PrintScreen };
+            for (Keys k = Keys.F1; k <= Keys.F12; k++) alone.Add(k);
+            var all = keys.ToArray();
+
+            string[] names = def.Digits ? new[] { "비어 있는 조합" } : new[] { "Ctrl", "Ctrl+Alt", "Ctrl+Shift", "F키 등", "Windows" };
+            pages = new List<string>[names.Length];
+            if (def.Digits)
+                pages[0] = KeyCheck.Free(handle, def, new[] { c, c | a, c | s, c | a | s, a | s, w, c | w }, null);
+            else
             {
-                Text = def.Digits ? "① Ctrl·Alt·Shift 중 쓰고 싶은 걸 누른 채 아무 숫자나 눌러 보세요.\n② 아래에서 겹치는지 확인하고 '이 키로 정하기'를 눌러요."
-                                  : "① 쓰고 싶은 키를 그대로 눌러 보세요. (예: Ctrl+Alt+S)\n② 아래에서 겹치는지 확인하고 '이 키로 정하기'를 눌러요.",
-                ForeColor = Theme.Sub, Bounds = new Rectangle(20, 44, 440, 44)
-            };
-            show = new Label { Text = "지금: " + Hotkeys.Show(def), Font = Theme.Bold(16f), ForeColor = Theme.AccentText, TextAlign = ContentAlignment.MiddleCenter, Bounds = new Rectangle(20, 92, 440, 48), BackColor = Theme.Panel };
-            status = new Label { Text = "새 키를 눌러 주세요", ForeColor = Theme.Sub, Bounds = new Rectangle(20, 148, 440, 110), Font = Theme.Font(10f) };
-            suggest = Ui.SubButton("", new Rectangle(20, 266, 440, 34));
-            suggest.Visible = false; suggest.TabStop = false;
-            suggest.Click += delegate { if (suggestion != null) Check(suggestion); };
-            Controls.Add(suggest);
-            save = Ui.MainButton("이 키로 정하기", new Rectangle(20, 312, 200, 40));
-            save.Enabled = false;
-            Button off = Ui.SubButton("끄기", new Rectangle(232, 312, 100, 40));
-            Button cancel = Ui.SubButton("그대로 (Esc)", new Rectangle(344, 312, 116, 40));
-            foreach (Button x in new Button[] { save, off, cancel }) x.TabStop = false;
-            save.Click += delegate { if (pending != null) { Result = pending; Close(); } };
-            off.Click += delegate { Result = ""; TurnOff.Clear(); Close(); };
-            cancel.Click += delegate { Result = null; Close(); };
-            Controls.AddRange(new Control[] { a, b, show, status, save, off, cancel });
+                pages[0] = KeyCheck.Free(handle, def, new[] { c }, all);
+                pages[1] = KeyCheck.Free(handle, def, new[] { c | a, c | a | s }, all);
+                pages[2] = KeyCheck.Free(handle, def, new[] { c | s }, all);
+                pages[3] = KeyCheck.Free(handle, def, new uint[] { 0 }, alone.ToArray());
+                // Windows 가 쓰는 키는 다른 칸에서 빼서 마지막 칸에 모아요
+                var owned = new List<string>();
+                for (int i = 0; i < 4; i++) { owned.AddRange(pages[i].Where(IsOwned)); pages[i].RemoveAll(IsOwned); }
+                pages[4] = KeyCheck.Free(handle, def, new[] { w, c | w }, all).Concat(owned).ToList();
+            }
+
+            Label how = new Label { Text = def.Label + "\n줄을 두 번 누르거나 [이 키 고르기]를 눌러요.", ForeColor = Theme.Ink, UseMnemonic = false, Bounds = new Rectangle(20, 14, 440, 44) };
+            Controls.Add(how);
+            list = new ListBox { Bounds = new Rectangle(20, 106, 440, 276), BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.Panel, ForeColor = Theme.Ink, Font = Theme.Font(11f), IntegralHeight = false };
+            tabs = new Button[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                int page = i, width = (440 - 6 * (names.Length - 1)) / names.Length;
+                tabs[i] = Ui.SubButton(names[i], new Rectangle(20 + i * (width + 6), 64, width, 34));
+                tabs[i].Click += delegate { ShowPage(page); };
+                Controls.Add(tabs[i]);
+            }
+            Label note = new Label { Text = OtherPrograms, ForeColor = Theme.Sub, Bounds = new Rectangle(20, 390, 440, 44) };
+            pick = Ui.MainButton("이 키 고르기", new Rectangle(20, 444, 300, 40));
+            Button close = Ui.SubButton("닫기 (Esc)", new Rectangle(332, 444, 128, 40));
+            close.DialogResult = DialogResult.Cancel; CancelButton = close; AcceptButton = pick;
+            pick.Click += delegate { Pick(); };
+            list.DoubleClick += delegate { Pick(); };
+            list.SelectedIndexChanged += delegate { pick.Enabled = Selected != null; };
+            Controls.AddRange(new Control[] { list, note, pick, close });
+            ShowPage(0);
         }
 
-        void Check(string value)
-        {
-            pending = value;
-            TurnOff.Clear();
-            show.Text = def.Digits ? value + " + 숫자" : value;
-            uint stepMods; Keys stepKey;
-            if (def.Id == "macro_next" && !MacroTriggers.StepKey(value, out stepMods, out stepKey))
-            {   // 실행 쪽(연결·시작)과 같은 판정 — 저장해 놓고 실행 때 거절되는 일이 없게
-                pending = null; suggestion = null; suggest.Visible = false;
-                save.Enabled = false; save.Text = "이 키는 못 써요"; save.BackColor = Theme.Line;
-                status.Text = MacroEngine.StepKeyBad; status.ForeColor = Theme.Tone(Color.FromArgb(200, 50, 40));
-                return;
-            }
-            List<string> inside = KeyCheck.Inside(def, value);
-            List<string> outside = KeyCheck.Outside(Handle, value, def.Digits);
-            List<string> common = KeyCheck.Common(value, def.Digits);
-            StringBuilder sb = new StringBuilder();
-            Color col = Theme.Tone(Color.FromArgb(40, 140, 80));
-            save.Enabled = true; save.Text = "이 키로 정하기"; save.BackColor = Theme.Accent;
-            if (outside.Count > 0)
-            {
-                sb.AppendLine("⚠ Windows나 다른 프로그램이 이미 쓰는 키예요: " + string.Join(", ", outside.Take(4).ToArray()) + (outside.Count > 4 ? " …" : ""));
-                sb.AppendLine("   어느 프로그램인지는 Windows가 알려 주지 않아요. 시작K 같은 도우미가 켜져 있으면 끄고 다시 눌러 보세요.");
-                col = Theme.Tone(Color.FromArgb(200, 50, 40));
-                save.Enabled = false; save.Text = "이 키는 못 써요"; save.BackColor = Theme.Line;
-            }
-            if (inside.Count > 0)
-            {
-                sb.AppendLine("⚠ 척척 도우미의 '" + string.Join("', '", inside.ToArray()) + "'와(과) 겹쳐요.");
-                if (save.Enabled)
-                {
-                    sb.AppendLine("   그대로 정하면 겹치는 쪽 단축키가 꺼져요" + (Hotkeys.All.Any(d => d.Digits && inside.Contains(d.Label)) ? " (숫자 줄은 10개 모두)." : "."));
-                    sb.AppendLine("   싫으면 다른 키를 눌러 보세요.");
-                    save.Text = "겹치는 쪽 끄고 정하기";
-                    foreach (HotkeyDef d in Hotkeys.All) if (inside.Contains(d.Label)) TurnOff.Add(d.Id);
-                }
-                col = Theme.Tone(Color.FromArgb(200, 50, 40));
-            }
-            if (common.Count > 0)
-            {
-                sb.AppendLine("ℹ 정할 수는 있지만 원래 기능이 안 먹게 돼요: " + string.Join(" / ", common.ToArray()));
-                if (inside.Count == 0 && outside.Count == 0) col = Theme.Tone(Color.FromArgb(190, 120, 20));
-            }
-            if (sb.Length == 0) sb.Append("✓ 겹치는 곳이 없어요. 바로 쓸 수 있어요.");
-            suggestion = (outside.Count > 0 || inside.Count > 0) && Store.GetBool("빈키추천", true) ? FreeKey(value) : null;
-            suggest.Visible = suggestion != null;
-            if (suggestion != null) suggest.Text = "빈 키 추천: " + (def.Digits ? suggestion + " + 숫자" : suggestion) + "  (눌러서 바로 확인)";
-            status.Text = sb.ToString();
-            status.ForeColor = col;
-        }
-
-        Button suggest;
-        string suggestion;
-
-        // 같은 조합키(없으면 Ctrl+Alt)로 안 겹치는 키를 찾아요
-        string FreeKey(string value)
+        static bool IsOwned(string value)
         {
             uint mods; Keys key;
-            Hotkeys.Parse(value, def.Digits, out mods, out key);
-            var modSets = new List<uint>();
-            if (mods != 0 && mods != Native.MOD_SHIFT) modSets.Add(mods);
-            foreach (uint mset in new uint[] { Native.MOD_CONTROL | Native.MOD_ALT, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, Native.MOD_CONTROL | Native.MOD_WIN })
-                if (!modSets.Contains(mset)) modSets.Add(mset);
-            foreach (uint mset in modSets)
-            {
-                if (def.Digits)
-                {
-                    string c = Hotkeys.Format(mset, Keys.None);
-                    if (KeyCheck.Inside(def, c).Count == 0 && KeyCheck.Outside(Handle, c, true).Count == 0) return c;
-                    continue;
-                }
-                var keys = new List<Keys>();
-                for (Keys x = Keys.A; x <= Keys.Z; x++) keys.Add(x);
-                for (Keys x = Keys.F1; x <= Keys.F12; x++) keys.Add(x);
-                foreach (Keys x in keys)
-                {
-                    string c = Hotkeys.Format(mset, x);
-                    if (c == value) continue;
-                    if (KeyCheck.Inside(def, c).Count == 0 && KeyCheck.Common(c, false).Count == 0 && KeyCheck.Outside(Handle, c, false).Count == 0) return c;
-                }
-            }
-            return null;
+            return Hotkeys.Parse(value, false, out mods, out key) && KeyCheck.WindowsOwned(mods, key);
         }
 
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        string Selected
         {
-            Keys k = keyData & Keys.KeyCode;
-            if (k == Keys.Escape && (keyData & Keys.Modifiers) == 0) { Result = null; Close(); return true; }
-            if (k == Keys.Enter && (keyData & Keys.Modifiers) == 0 && save.Enabled) { save.PerformClick(); return true; }
-            uint mods = 0;
-            if ((keyData & Keys.Control) != 0) mods |= Native.MOD_CONTROL;
-            if ((keyData & Keys.Alt) != 0) mods |= Native.MOD_ALT;
-            if ((keyData & Keys.Shift) != 0) mods |= Native.MOD_SHIFT;
-            if (Native.Down(0x5B) || Native.Down(0x5C)) mods |= Native.MOD_WIN;
-            bool isMod = k == Keys.ControlKey || k == Keys.ShiftKey || k == Keys.Menu || k == Keys.LWin || k == Keys.RWin;
-            if (isMod) { show.Text = Hotkeys.Format(mods, Keys.None) + " + …"; return true; }
-            if ((mods & ~Native.MOD_SHIFT) == 0 && !(k >= Keys.F1 && k <= Keys.F24))
-            { status.Text = "Ctrl이나 Alt를 같이 눌러 주세요. (F1~F12는 혼자 써도 돼요)"; status.ForeColor = Theme.Sub; return true; }
-            if (def.Digits && (mods & ~Native.MOD_SHIFT) == 0)
-            { status.Text = "숫자 줄은 Ctrl이나 Alt가 꼭 들어가야 해요."; status.ForeColor = Theme.Sub; return true; }
-            Check(def.Digits ? Hotkeys.Format(mods, Keys.None) : Hotkeys.Format(mods, k));
-            return true;
+            get
+            {
+                string row = list.SelectedItem as string;
+                return row == null || row.StartsWith("(") ? null : row.Split(' ')[0];
+            }
+        }
+
+        void ShowPage(int page)
+        {
+            for (int i = 0; i < tabs.Length; i++) Soft.Set(tabs[i], i == page ? PhoneUi.Kind.Primary : PhoneUi.Kind.Normal, "");
+            list.BeginUpdate();
+            list.Items.Clear();
+            bool windows = page == 4;
+            foreach (string value in pages[page])
+            {
+                uint mods; Keys key;
+                Hotkeys.Parse(value, false, out mods, out key);
+                bool mark = windows || (mods & Native.MOD_WIN) != 0;   // 숫자 줄은 한 칸이라 여기서 표시
+                list.Items.Add(mark ? value + "   —  " + WindowsNote : value);
+            }
+            if (list.Items.Count == 0) list.Items.Add("(여기에는 비어 있는 키가 없어요. 다른 칸을 눌러 보세요.)");
+            list.EndUpdate();
+            list.SelectedIndex = -1;
+            pick.Enabled = false;
+        }
+
+        void Pick()
+        {
+            if (Selected == null) return;
+            Picked = Selected;
+            DialogResult = DialogResult.OK;
+            if (!Modal) Close();
         }
     }
+
+    // ───────────────────────── 단축키 바꾸기 창 (ShortcutUi.cs로 이전) ─────────────────────────
 
     // ───────────────────────── 매크로 (녹화 → 다시 실행) ─────────────────────────
     public class MacroStep
@@ -4250,9 +4918,11 @@ namespace CheokCheok
         // 12/7 새 칸(옛 파일엔 없어서 기본값으로 열려요)
         public int Repeat = 1;          // 이 동작을 연달아 몇 번 할지(1 = 한 번 · 클릭·글자 입력·키 누르기·기다리기·글자/그림 보이면 클릭에만)
         public int Acc = 90;            // '그림 보이면 클릭'(Act="img"): 닮은 정도 기준(70~99%) · Word = 그림 이름 · Data = 최대 기다릴 초(0 = 한 번만 보기)
-        public string Area = "front";   // 그림 찾는 범위: front(맨 앞 창) · screen(화면 전체) · r:x,y,w,h(내가 고른 영역)
+        public string Area = "front";   // 그림·글자 찾는 범위: front(맨 앞 창) · screen(화면 전체 · 그림만) · r:x,y,w,h(내가 고른 영역)
         public int Miss;                // 끝내 못 찾으면: 0 = 건너뛰고 계속 · 1 = 매크로 멈춤
+        public bool Off;                // 9차 단계 끄기: true 면 지우지 않고 재생 때만 건너뜀(줄 맨 끝에 "\t!" 로만 덧붙여요 · 켜 두면 옛 파일 모양 그대로)
         public bool CanRepeat { get { return Text != null || Act == "wait" || Act == "word" || Act == "img" || IsChord || IsClick; } }
+        bool HasPickedArea { get { return Area != null && Area.StartsWith("r:"); } }
         public bool IsChord;
         public uint Modifiers;
         public bool AtCursor { get { return Data == 1; } set { Data = value ? 1 : 0; } }
@@ -4283,7 +4953,8 @@ namespace CheokCheok
         public string Save()
         {
             string line = SaveCore();
-            return Repeat > 1 && CanRepeat ? line + "\t*" + Math.Min(Repeat, MaxRepeat) : line;
+            if (Repeat > 1 && CanRepeat) line += "\t*" + Math.Min(Repeat, MaxRepeat);
+            return Off ? line + "\t!" : line;
         }
         public const int MaxRepeat = 9999;
         string SaveCore()
@@ -4292,7 +4963,7 @@ namespace CheokCheok
             if (Text != null && Phrase >= 0) return Wait + "\tP\t" + Slots.Name(Phrase);
             if (Text != null) return Wait + "\tT\t" + Store.Escape(Text);
             if (Act == "wait") return Wait + "\tW\t0";
-            if (Act == "word") return Wait + "\tF\t" + Store.Escape(Word ?? "") + "\t" + Data;
+            if (Act == "word") return Wait + "\tF\t" + Store.Escape(Word ?? "") + "\t" + Data + (HasPickedArea ? "\t" + Area : "");   // 영역은 고른 때만(옛 줄 모양 그대로)
             if (IsChord) return Wait + "\tC\t" + Vk + "\t" + Modifiers;
             return IsKey ? Wait + "\tK\t" + Vk + "\t" + Scan + "\t" + Flags + "\t" + (Up ? "up" : "down")
                          : Wait + "\tM\t" + X + "\t" + Y + "\t" + Act + "\t" + Data;
@@ -4305,8 +4976,11 @@ namespace CheokCheok
             try
             {
                 // 12/7 맨 끝 "*N" = 반복 횟수(그 종류의 정해진 칸 수보다 하나 더 있을 때만 · 옛 파일엔 없음)
-                int fixedCount = p[1] == "T" || p[1] == "P" || p[1] == "W" ? 3 : p[1] == "F" || p[1] == "C" ? 4 : p[1] == "I" ? 7 : p[1] == "K" || p[1] == "M" ? 6 : -1;
+                int fixedCount = p[1] == "T" || p[1] == "P" || p[1] == "W" ? 3 : p[1] == "F" && p.Length > 4 && p[4].StartsWith("r:") ? 5 : p[1] == "F" || p[1] == "C" ? 4 : p[1] == "I" ? 7 : p[1] == "K" || p[1] == "M" ? 6 : -1;
                 int rep;
+                bool off = false;   // 9차 · 맨 끝 "!" = 꺼 둔 단계(그 종류의 정해진 칸 수보다 많을 때만)
+                if (fixedCount > 0 && p.Length > fixedCount && p[p.Length - 1] == "!") { off = true; Array.Resize(ref p, p.Length - 1); }
+                s.Off = off;
                 if (fixedCount > 0 && p.Length == fixedCount + 1 && p[p.Length - 1].StartsWith("*") && int.TryParse(p[p.Length - 1].Substring(1), out rep) && rep >= 1)
                 {
                     s.Repeat = Math.Min(rep, MaxRepeat);
@@ -4332,6 +5006,7 @@ namespace CheokCheok
                     if (p.Length < 4) return null;
                     s.Act = "word"; s.Word = Store.Unescape(p[2]).Trim();
                     int sec; s.Data = int.TryParse(p[3], out sec) ? Math.Max(1, Math.Min(60, sec)) : 10;
+                    if (p.Length > 4 && p[4].StartsWith("r:")) s.Area = p[4];   // 못 읽는 값이면 실행할 때 안 눌러요(몰래 넓혀 찾지 않음)
                     return s.Word.Length > 0 && s.Word.Length <= 40 ? s : null;
                 }
                 if (p[1] == "C")
@@ -4348,7 +5023,8 @@ namespace CheokCheok
             }
             catch { return null; }
         }
-        public string Describe()
+        public string Describe() { string d = DescribeOn(); return Off ? "(끔) " + d : d; }   // 9차 · 꺼 둔 단계는 앞에 (끔)
+        string DescribeOn()
         {
             if (Act == "wait") return DescribeAction() + RepeatNote();
             if (Act == "word" || Act == "img") return (Wait >= 50 ? (Wait / 1000.0).ToString("0.##") + "초 뒤 · " : "") + DescribeAction() + RepeatNote();
@@ -4363,9 +5039,9 @@ namespace CheokCheok
             if (Text != null && Phrase >= 0) return "저장 문장 " + Slots.Name(Phrase);
             if (Text != null) return Text;
             if (Act == "wait") return Wait + " ms 기다리기";
-            if (Act == "word") return "‘" + Word + "’ 보이면 클릭 (최대 " + Data + "초)";
+            if (Act == "word") return "‘" + Word + "’ 보이면 클릭 (" + (HasPickedArea ? ImageFind.AreaLabel(Area) + " · " : "") + "최대 " + Data + "초)";
             if (Act == "img") return "그림 ‘" + Word + "’ 보이면 클릭 (" + ImageFind.AreaLabel(Area) + " · 정확도 " + Acc + "% · " + (Data <= 0 ? "한 번만 보고" : "최대 " + Data + "초") + (Miss == 1 ? " · 못 찾으면 멈춤" : "") + ")";
-            if (IsChord) return Hotkeys.Format(Modifiers, (Keys)Vk);
+            if (IsChord) return Hotkeys.Format(Modifiers, (Keys)Vk).Replace("Escape", "Esc");
             if (IsClick)
             {
                 string button = IsRightClick ? "오른쪽" : Act == "mclick" ? "가운데" : "왼쪽";
@@ -4398,12 +5074,72 @@ namespace CheokCheok
                 case Keys.HanguelMode: return "한/영";
                 case Keys.HanjaMode: return "한자";
                 case Keys.Back: return "Backspace";
+                case Keys.Escape: return "Esc";
             }
             return k.ToString();
         }
     }
 
-    public enum MacroRepeatMode { Once, WhileHeld, Toggle, Count }
+    // 12/13 녹화된 '누름' + 바로 뒤 '뗌'을 '클릭' 하나로. 자리가 크게 다르거나(끌기) 오래 누른 것은 그대로 둬요.
+    internal static class ClickMerge
+    {
+        internal const int Near = 2;        // 이 픽셀 안이면 같은 자리(Windows가 끌기로 보지 않는 거리)
+        internal const int ShortMs = 300;   // 누르고 있던 시간이 이보다 길면 '길게 누르기'라 그대로 둠
+        internal const string Skip = "끌기(누른 자리와 뗀 자리가 다름)와 0.3초 넘게 길게 누른 것은 그대로 둬요.";
+
+        static bool IsPair(MacroStep down, MacroStep up)
+        {
+            if (down.Text != null || down.IsKey || down.IsChord || up.Text != null || up.IsKey || up.IsChord) return false;
+            if (down.Act != "ldown" && down.Act != "rdown" && down.Act != "mdown") return false;
+            return up.Act == down.Act.Substring(0, 1) + "up"
+                && Math.Abs(down.X - up.X) <= Near && Math.Abs(down.Y - up.Y) <= Near && up.Wait <= ShortMs;
+        }
+
+        // 바꿀 수 있는 쌍의 '누름' 줄 번호. only 를 주면 그 줄(누름이든 뗌이든)이 든 쌍만
+        internal static List<int> Find(IList<MacroStep> steps, ICollection<int> only = null)
+        {
+            var found = new List<int>();
+            for (int i = 0; i + 1 < steps.Count; i++)
+            {
+                if (!IsPair(steps[i], steps[i + 1])) continue;
+                if (only == null || only.Contains(i) || only.Contains(i + 1)) found.Add(i);
+                i++;
+            }
+            return found;
+        }
+
+        internal const string SettingKey = "녹화클릭합치기";   // 켜면 새 녹화의 왼쪽 누름+뗌을 바로 합쳐요
+
+        // 왼쪽 버튼 쌍만
+        internal static List<int> Left(IList<MacroStep> steps) { return Find(steps).Where(i => steps[i].Act == "ldown").ToList(); }
+
+        // 새 목록을 만들어요(원본은 그대로). made = 새 목록에서 '클릭'이 된 줄 번호
+        internal static List<MacroStep> Apply(IList<MacroStep> steps, ICollection<int> pairs, List<int> made = null)
+        {
+            var result = new List<MacroStep>();
+            int held = 0;   // 누르고 있던 시간은 다음 동작 앞으로 옮겨 전체 박자를 지켜요
+            for (int i = 0; i < steps.Count; i++)
+            {
+                MacroStep s = steps[i].Copy();
+                s.Wait += held; held = 0;
+                if (pairs.Contains(i) && i + 1 < steps.Count)
+                {
+                    s.Act = s.Act.Substring(0, 1) + "click"; s.Data = 0; s.Repeat = 1;
+                    held = steps[i + 1].Wait; i++;
+                    if (made != null) made.Add(result.Count);
+                }
+                result.Add(s);
+            }
+            return result;
+        }
+
+        internal static string Ask(int pairs)
+        {
+            return "누름·뗌 " + pairs + "쌍을 '클릭' 하나씩으로 바꿀까요?\n자리와 버튼은 그대로예요. " + Skip;
+        }
+    }
+
+    public enum MacroRepeatMode { Once, WhileHeld, Toggle, Count, Duration, Until }
 
     public class Macro
     {
@@ -4417,14 +5153,14 @@ namespace CheokCheok
         public int MouseButton;
         public MacroRepeatMode Mode;
         public int Repeat = 1;        // 0 = 멈출 때까지
+        public int RepeatSeconds = 600;     // 12/9 '시간 동안' 반복할 길이(초)
+        public int UntilMinute = 18 * 60;   // 12/9 '시각까지' 끝낼 때(0시부터 몇 분)
+        public bool ControlSeparate;        // 12/19 통제 분리 모드(기본 꺼짐): 배경 입력 → 마우스 멈춤 0.05초 찍기 → 둘 다 불가 시 멈춤
         public string Speed = "1";    // 0.5, 1, 2, 4, 0(기다림 없이)
         public int Gap = 500;         // 반복 사이 쉬는 시간
-        // 12/7 ⑪ 반복 목록(엑셀·CSV·표): 연결하면 줄 수만큼 되풀이하며 글자 입력의 {열이름}을 그 줄 값으로 바꿔요. 매크로 목록 파일(매크로.txt)에 같이 저장
-        public string ListFile = "", ListSheet = "";
-        public bool ListHeader = true;   // 첫 줄은 열 이름
-        public int ListEmpty;            // 빈 줄: 0 = 건너뛰기 · 1 = 거기서 멈추기
-        internal int Slot = -1;          // 이어하기 기록용 자리 번호(실행 전에 맞춰요)
-        public bool HasList { get { return ListFile != null && ListFile.Trim().Length > 0; } }
+        // 12/13 없어진 '표 연결'의 옛 저장 칸 4개. 글은 안 쓰고 그대로 다시 저장하며, {열이름} 글자가 남은 매크로가 그대로 입력되지 않게 막을 때 봐요
+        public string OldList = "";
+        internal static bool HasBlank(string text) { return text != null && System.Text.RegularExpressions.Regex.IsMatch(text, @"\{[^{}]+\}"); }
         public List<MacroStep> Steps = new List<MacroStep>();
 
         public int PlaybackCount(bool triggered)
@@ -4434,16 +5170,23 @@ namespace CheokCheok
                 case MacroRepeatMode.Count: return Repeat;
                 case MacroRepeatMode.Toggle: return 0;
                 case MacroRepeatMode.WhileHeld: return triggered ? 0 : 1;
+                case MacroRepeatMode.Duration:
+                case MacroRepeatMode.Until: return 0;   // 횟수 없이 돌다가 때가 되면 끝나요(MacroTimeLimit)
                 default: return 1;
             }
         }
 
         public string RepeatLabel
         {
-            get { return Mode == MacroRepeatMode.Count ? (Repeat == 0 ? "계속" : Repeat + "번") : ModeNames[(int)Mode]; }
+            get
+            {
+                if (Mode == MacroRepeatMode.Duration) return MacroTimeLimit.Span(RepeatSeconds) + " 동안";
+                if (Mode == MacroRepeatMode.Until) return MacroTimeLimit.Clock(UntilMinute) + "까지";
+                return Mode == MacroRepeatMode.Count ? (Repeat == 0 ? "계속" : Repeat + "번") : ModeNames[(int)Mode];
+            }
         }
 
-        public static readonly string[] ModeNames = { "한 번", "누르는 동안 반복", "켜기·끄기", "정해진 횟수" };
+        public static readonly string[] ModeNames = { "한 번", "누르는 동안 반복", "켜기·끄기", "정해진 횟수", "시간 동안", "시각까지" };
         public static string ProcessKey(string name)
         {
             name = name.Trim();
@@ -4493,13 +5236,13 @@ namespace CheokCheok
                 if (p.Length > 4) m.Hotkey = Store.Unescape(p[4]);
                 int value;
                 if (p.Length > 5 && int.TryParse(p[5], out value) && value >= 0 && value <= 2) m.MouseButton = value;
-                if (p.Length > 6 && int.TryParse(p[6], out value) && value >= 0 && value <= 3) m.Mode = (MacroRepeatMode)value;
+                if (p.Length > 6 && int.TryParse(p[6], out value) && value >= 0 && value <= 5) m.Mode = (MacroRepeatMode)value;
                 if (p.Length > 7) m.AppName = Store.Unescape(p[7]);
-                // 12/7 반복 목록(옛 파일엔 없어서 '연결 안 함'으로 열려요)
-                m.ListFile = p.Length > 8 ? Store.Unescape(p[8]) : "";
-                m.ListSheet = p.Length > 9 ? Store.Unescape(p[9]) : "";
-                m.ListHeader = p.Length > 10 ? p[10] != "0" : true;
-                m.ListEmpty = p.Length > 11 && p[11] == "1" ? 1 : 0;
+                m.OldList = p.Length > 11 && p[8].Length > 0 ? p[8] + "\t" + p[9] + "\t" + p[10] + "\t" + p[11] : "";
+                // 12/9 '시간 동안'·'시각까지' 값(옛 파일엔 없음 → 기본 10분 · 18:00)
+                m.RepeatSeconds = p.Length > 12 && int.TryParse(p[12], out value) && value >= 1 && value <= 360000 ? value : 600;
+                m.UntilMinute = p.Length > 13 && int.TryParse(p[13], out value) && value >= 0 && value < 1440 ? value : 18 * 60;
+                MacroControl.LoadMeta(m, p);
             }
             for (int i = 0; i < 10; i++)
             {
@@ -4527,8 +5270,10 @@ namespace CheokCheok
         {
             List<string> lines = new List<string>();
             lines.Add("# 매크로 목록 (자리=이름<탭>반복<탭>속도<탭>반복 사이 쉼ms<탭>단축키<탭>마우스 버튼<탭>반복 방식<탭>앱 이름). 동작은 매크로 폴더에 있어요.");
-            for (int i = 0; i < 10; i++) { Macro m = Items[i]; lines.Add("M" + Slots.Nums[i] + "=" + Store.Escape(m.Name) + "\t" + m.Repeat + "\t" + m.Speed + "\t" + m.Gap + "\t" + Store.Escape(m.Hotkey) + "\t" + m.MouseButton + "\t" + (int)m.Mode + "\t" + Store.Escape(m.AppName)
-                + (m.HasList ? "\t" + Store.Escape(m.ListFile) + "\t" + Store.Escape(m.ListSheet ?? "") + "\t" + (m.ListHeader ? "1" : "0") + "\t" + m.ListEmpty : "")); }   // 목록을 안 쓰면 옛 모양 그대로
+            for (int i = 0; i < 10; i++) { Macro m = Items[i]; bool timed = m.Mode == MacroRepeatMode.Duration || m.Mode == MacroRepeatMode.Until || m.RepeatSeconds != 600 || m.UntilMinute != 18 * 60 || m.ControlSeparate; lines.Add("M" + Slots.Nums[i] + "=" + Store.Escape(m.Name) + "\t" + m.Repeat + "\t" + m.Speed + "\t" + m.Gap + "\t" + Store.Escape(m.Hotkey) + "\t" + m.MouseButton + "\t" + (int)m.Mode + "\t" + Store.Escape(m.AppName)
+                + (m.OldList.Length > 0 || timed ? "\t" + (m.OldList.Length > 0 ? m.OldList : "\t\t1\t0") : "")
+                + (timed ? "\t" + m.RepeatSeconds + "\t" + m.UntilMinute : "")
+                + MacroControl.MetaSuffix(m)); }   // 시간 반복·통제 분리를 안 쓰면 옛 모양 그대로(9~12번째 칸은 옛 '표 연결' 자리)
             return lines;
         }
         public void SaveMeta() { Store.WriteLines("매크로.txt", MetaLines()); }
@@ -4540,6 +5285,22 @@ namespace CheokCheok
                 files[StepFile(i)] = source.Items[i].Steps.Select(step => step.Save());
             Store.ApplyFileSet(files);
             Items = source.Items;
+        }
+        // 한 자리를 통째로 바꿔 저장(목록 파일 + 동작 파일 함께). 실패하면 파일·메모리 모두 그대로 두고 예외
+        internal void Replace(int i, Macro next)
+        {
+            Macro old = Items[i];
+            Items[i] = next;
+            try
+            {
+                var files = new Dictionary<string, IEnumerable<string>>();
+                files["매크로.txt"] = MetaLines();
+                files[StepFile(i)] = next.Steps.Select(s => s.Save()).ToArray();
+                Directory.CreateDirectory(Path.Combine(Store.Dir, "매크로"));
+                Store.ApplyFileSet(files);
+            }
+            catch { Items[i] = old; throw; }
+            LastMacro.ForgetIf(old);
         }
         public void SaveSteps(int i)
         {
@@ -4598,24 +5359,49 @@ namespace CheokCheok
         readonly ToolTip tips;
         NumericUpDown quickWait, quickRepeat;
         Button quickWaitApply, quickRepeatApply, undoButton;
+        readonly FamilyCard stepsCard;
+        readonly Label keysNow = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        internal readonly ContextMenuStrip More = new ContextMenuStrip();   // ⋯ 더보기
+        // 12/9 칸에 적어 두고 아직 동작에 안 넣은 값('적용'을 안 눌러도 버려지지 않게)
+        bool waitTyped, repeatTyped, settingQuick;
+        int[] typedRows = new int[0];
         // 12/7 ② 되돌리기: 목록이 바뀔 때마다 직전 모양을 쌓아요(RefreshList 가 한 곳에서 지켜봄)
         readonly List<List<MacroStep>> undo = new List<List<MacroStep>>();
         List<MacroStep> known; string knownSig;
         int dragRow = -1, dropBoundary = -1;
+        // 12/9 ③ 복사해 둔 동작(척척 안에서만 · 다른 매크로 편집 창에도 붙여넣을 수 있고, 척척을 끄면 사라져요)
+        internal static readonly List<MacroStep> Copied = new List<MacroStep>();
         public readonly List<MacroStep> Steps;
         public readonly TextBox TriggerKey, AppName;
         public readonly ComboBox IconPick;
-        public readonly ComboBox MouseButton, RepeatMode;
-        internal Action<HotkeyDef> ChangeShortcut;   // 아래 '키 바꾸기' 두 버튼(본 창이 단축키 바꾸기 창을 띄워 줘요)
+        public readonly ComboBox MouseButton;
+        internal readonly RepeatPicker Repeats;
+        internal readonly MacroControlUi ControlUi;
+        internal Action<HotkeyDef> ChangeShortcut;   // ⋯ 더보기의 '단축키 바꾸기' 두 줄(본 창이 단축키 바꾸기 창을 띄워 줘요)
+        internal readonly SettingsDraft Draft = new SettingsDraft();   // '단축키 바꾸기'도 [저장] 때 남겨요
+        string opened;
+
+        string State()
+        {
+            FlushQuick();   // '저장할까요?'가 방금 적은 시간·횟수도 보게
+            return string.Join("\n", Steps.Select(s => s.Save()).ToArray()) + "\u0001" + TriggerKey.Text.Trim() + "\u0001" + MouseButton.SelectedIndex
+                + "\u0001" + AppName.Text.Trim() + "\u0001" + IconPick.SelectedIndex + "\u0001" + Repeats.State() + "\u0001" + ControlUi.State();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !Draft.Closed) { Draft.Undo(); Draft.Close(); }
+            if (disposing && offFont != null) { offFont.Dispose(); offFont = null; }
+            base.Dispose(disposing);
+        }
 
         public MacroEditForm(Macro macro, int slot)
         {
             Text = "매크로 편집 · " + (string.IsNullOrWhiteSpace(macro.Name) ? "매크로 " + Slots.Nums[slot] : macro.Name);
             Font = Theme.Font(10f);
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(680, 540);
-            MinimumSize = new Size(680, 440);
-            Padding = new Padding(10);
+            ClientSize = new Size(720, 720);
+            MinimumSize = new Size(700, 620);
             Steps = macro.Steps.Select(s => s.Copy()).ToList();
 
             list = new StepList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable };
@@ -4628,13 +5414,14 @@ namespace CheokCheok
                 if (e.Button != MouseButtons.Left) return;
                 dragRow = ((ListViewItem)e.Item).Index;
                 try { list.DoDragDrop("매크로 동작", DragDropEffects.Move); }
-                finally { dragRow = -1; dropBoundary = -1; list.ShowDropLine(-1); }
+                finally { dragRow = -1; dropBoundary = -1; list.ShowDropLine(-1); RowGapFx.Hide(); }
             };
             list.DragOver += UpdateDropLine;
-            list.DragLeave += delegate { dropBoundary = -1; list.ShowDropLine(-1); };
+            list.DragLeave += delegate { dropBoundary = -1; list.ShowDropLine(-1); RowGapFx.Hide(); };
             list.DragDrop += delegate(object sender, DragEventArgs e)
             {
                 UpdateDropLine(sender, e);
+                RowGapFx.Hide();   // 9차 · 놓으면 비켜섬 틈을 걷고 아래 '목록 자리 바꿈'이 이어져요
                 if (dropBoundary >= 0) MoveRow(dragRow, dropBoundary);
             };
             using (var head = Theme.Bold(9f * Theme.Zoom)) list.Columns.Add("시간 (ms)", Math.Max(85, TextRenderer.MeasureText("시간 (ms)", head).Width + 16));
@@ -4642,7 +5429,6 @@ namespace CheokCheok
             tips = new ToolTip { AutoPopDelay = 20000, InitialDelay = 350 };
             Disposed += delegate { tips.Dispose(); };
 
-            var triggers = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
             TriggerKey = new TextBox { Width = 120, Text = macro.Hotkey, AccessibleName = "단축키" };
             MouseButton = new ComboBox { Width = 100, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "마우스 버튼" };
             MouseButton.Items.AddRange(new[] { "없음", "옆 버튼1", "옆 버튼2" });
@@ -4651,21 +5437,40 @@ namespace CheokCheok
             IconPick = new ComboBox { Width = 70, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "아이콘" };
             IconPick.Items.AddRange(MacroIcons.Names);
             IconPick.SelectedIndex = MacroIcons.Index(slot);
-            var modes = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-            RepeatMode = new ComboBox { Width = 152, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "반복 방식" };
-            RepeatMode.Items.AddRange(Macro.ModeNames);
-            RepeatMode.SelectedIndex = (int)macro.Mode;
-            AddField(triggers, "단축키", TriggerKey);
-            AddField(triggers, "마우스 버튼", MouseButton);
-            AddField(triggers, "앱 이름", AppName);
-            AddField(triggers, "아이콘", IconPick);
-            AddField(modes, "반복 방식", RepeatMode);
-            AddField(modes, "예: Ctrl+Alt+K / chrome.exe", null);
+            Repeats = new RepeatPicker();
+            Repeats.LoadFrom(macro);
+            tips.SetToolTip(Repeats.Kind, "이 매크로를 몇 번, 언제까지 되풀이할지 골라요. 매크로 화면의 '반복'에서 바꿔도 같아요.");
+            tips.SetToolTip(TriggerKey, "이 매크로를 바로 돌리는 키예요. 예: Ctrl+Alt+K");
+            tips.SetToolTip(AppName, "이 프로그램을 쓰고 있을 때만 단축키가 돌아요. 예: chrome.exe (비우면 어디서나)");
+            Repeats.Hint.AutoSize = true; Repeats.Hint.MaximumSize = new Size(360, 0); Repeats.Hint.ForeColor = Theme.Sub;
+            Repeats.Hint.Font = Theme.Font(9f);
 
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-            var tools = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-            var words = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-            var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+            var startCard = new FamilyCard("시작 방법") { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 4 };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            AddField(grid, "단축키", TriggerKey, 0, 0);
+            AddField(grid, "마우스 버튼", MouseButton, 2, 0);
+            AddField(grid, "앱 이름", AppName, 0, 1);
+            AddField(grid, "아이콘", IconPick, 2, 1);
+            AddField(grid, "반복 방식", Repeats, 0, 2);
+            grid.SetColumnSpan(Repeats, 3);
+            Repeats.Anchor = AnchorStyles.Left;
+            // 줄바꿈을 켜 두면 표가 두 줄 높이로 잡아 빈칸이 남아요(긴 안내는 글이 스스로 줄을 바꿔요)
+            var notes = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty, WrapContents = macro.HasRemovedMovement };
+            notes.Controls.Add(Repeats.Hint);
+            notes.Controls.Add(new Label { Text = "예: Ctrl+Alt+K / chrome.exe", AutoSize = true, ForeColor = Theme.Sub, Font = Theme.Font(9f) });
+            if (macro.HasRemovedMovement)
+                notes.Controls.Add(new Label { Text = Macro.MovementNote, AutoSize = true, ForeColor = Theme.Sub, Font = Theme.Font(9f), MaximumSize = new Size(560, 0) });
+            grid.Controls.Add(notes, 1, 3);
+            grid.SetColumnSpan(notes, 3);
+            ControlUi = new MacroControlUi(macro, tips);
+            ControlUi.AddTo(grid, 4);
+            startCard.Controls.Add(grid);
+
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Padding = new Padding(0, 0, 0, 8) };
             var types = new ContextMenuStrip { Font = Theme.Font(10f) };
             types.Items.Add("클릭", null, delegate { ChangeStep("클릭", -1); });
             types.Items.Add("단어 입력", null, delegate { ChangeStep("글자 입력", -1); });
@@ -4675,107 +5480,207 @@ namespace CheokCheok
             types.Items.Add(new ToolStripSeparator());
             types.Items.Add("기다리기", null, delegate { ChangeStep("기다리기", -1); });
             Disposed += delegate { types.Dispose(); };
-            Button add = AddButton(actions, "추가", null);
+            Button add = AddButton(actions, "＋ 동작 추가", null, FamilyKind.Primary);
             add.Click += delegate { types.Show(add, new Point(0, add.Height)); };
             tips.SetToolTip(add, "새 동작을 목록 맨 끝에 넣어요. 클릭·글자·키·글자/그림 보이면 클릭·기다리기 중에 골라요.");
             tips.SetToolTip(AddButton(actions, "고치기", EditSelected), "고른 동작 하나의 내용을 바꿔요. 목록에서 두 번 눌러도 돼요.");
             list.DoubleClick += delegate { EditSelected(); };
-            AddButton(actions, "전체 선택", delegate { foreach (ListViewItem item in list.Items) item.Selected = true; list.Focus(); });
-            tips.SetToolTip(AddButton(actions, "위로", delegate { MoveSteps(-1); }), "고른 동작을 한 칸 앞으로 옮겨요. 앞에 있을수록 먼저 실행돼요. (마우스로 끌어도 돼요)");
-            tips.SetToolTip(AddButton(actions, "아래로", delegate { MoveSteps(1); }), "고른 동작을 한 칸 뒤로 옮겨요.");
-            tips.SetToolTip(AddButton(actions, "지우기", delegate
-            {
-                int[] selected = Selection();
-                for (int i = selected.Length - 1; i >= 0; i--) Steps.RemoveAt(selected[i]);
-                RefreshList(new int[0]);
-            }), "고른 동작을 지워요. 잘못 지웠으면 '되돌리기'(Ctrl+Z)를 눌러요.");
             tips.SetToolTip(AddButton(actions, "복제", delegate
             {
                 int[] selected = Selection();
                 for (int i = 0; i < selected.Length; i++) Steps.Insert(selected[i] + i + 1, Steps[selected[i] + i].Copy());
                 RefreshList(selected.Select((index, i) => index + i + 1));
+                // 8차 · 복제된 줄이 원래 줄 아래로 미끄러져 나와요(끄면 바로 생겨요)
+                RowInFx.Play(list, "dupslide", selected.Select((index, i) => index + i + 1).ToArray(), selected.Select((index, i) => index + i).ToArray(), RowInFx.Mode.Below);
             }), "고른 동작을 똑같이 하나 더 만들어 바로 뒤에 넣어요.");
+            Button up = AddButton(actions, "↑", delegate { MoveSteps(-1); }), downStep = AddButton(actions, "↓", delegate { MoveSteps(1); });
+            up.AccessibleName = "위로"; downStep.AccessibleName = "아래로";
+            tips.SetToolTip(up, "위로: 고른 동작을 한 칸 앞으로 옮겨요. 앞에 있을수록 먼저 실행돼요. (마우스로 끌어도 돼요)");
+            tips.SetToolTip(downStep, "아래로: 고른 동작을 한 칸 뒤로 옮겨요.");
+            tips.SetToolTip(AddButton(actions, "지우기", delegate
+            {
+                int[] selected = Selection();
+                for (int i = selected.Length - 1; i >= 0; i--) Steps.RemoveAt(selected[i]);
+                RefreshList(new int[0]);
+            }, FamilyKind.Danger), "고른 동작을 지워요. 잘못 지웠으면 '되돌리기'(Ctrl+Z)를 눌러요.");
             undoButton = AddButton(actions, "되돌리기", Undo);
             tips.SetToolTip(undoButton, "방금 한 편집(지우기·옮기기·바꾸기)을 하나씩 취소해요. 단축키 Ctrl+Z. 창을 닫으면 쌓인 기록은 사라져요.");
+            Button more = AddButton(actions, "⋯ 더보기", null);
+            more.Click += delegate { More.Show(more, new Point(0, more.Height)); };
+            tips.SetToolTip(more, "전체 선택 · 복사 · 붙여넣기 · 글 넣기 · 클릭 설정 · 시간 한꺼번에 · 단축키 바꾸기. 줄을 오른쪽 클릭해도 있어요.");
 
-            var clicks = new ContextMenuStrip { Font = Theme.Font(10f) };
-            string[] clickNames = { "왼쪽 클릭", "오른쪽 클릭", "왼쪽 더블클릭", "오른쪽 더블클릭" };
-            string[] clickActions = { "lclick", "rclick", "double", "rdouble" };
-            for (int i = 0; i < clickNames.Length; i++)
+            // 12/13 동작 줄 오른쪽 클릭: 수정·삭제·복사·붙여넣기·단순 클릭으로 바꾸기
+            var rowMenu = new ContextMenuStrip { Font = Theme.Font(10f) };
+            var miEdit = MenuItem(rowMenu, "수정", EditSelected, "고른 동작 하나의 내용을 바꿔요. 두 번 눌러도 돼요.");
+            var miDelete = MenuItem(rowMenu, "삭제", DeleteSteps, "고른 동작을 지워요. 먼저 한 번 물어보고, '되돌리기'(Ctrl+Z)로 살릴 수 있어요.");
+            var miCopy = MenuItem(rowMenu, "복사", CopySteps, "고른 동작을 담아 둬요(Ctrl+C). 다른 매크로에도 붙여넣을 수 있어요.");
+            var miPaste = MenuItem(rowMenu, "붙여넣기", PasteSteps, "담아 둔 동작을 고른 줄 뒤에 넣어요(Ctrl+V).");
+            rowMenu.Items.Add(new ToolStripSeparator());
+            var miClick = MenuItem(rowMenu, "단순 클릭으로 바꾸기", delegate { ToClicks(false); }, "'버튼 누름 + 뗌' 두 줄을 골라(한 줄만 골라도 돼요) 클릭 한 줄로 합쳐요. " + ClickMerge.Skip);
+            var miClickAll = MenuItem(rowMenu, "전체를 단순 클릭으로 바꾸기", delegate { ToClicks(true); }, "이 매크로의 누름·뗌을 한 번에 클릭으로 합쳐요. " + ClickMerge.Skip);
+            rowMenu.Opening += delegate
             {
-                string action = clickActions[i];
-                clicks.Items.Add(clickNames[i], null, delegate { CaptureClick(action); });
-            }
-            Disposed += delegate { clicks.Dispose(); };
-            Button click = AddButton(tools, "클릭 설정", null);
-            click.Click += delegate { clicks.Show(click, new Point(0, click.Height)); };
-            tips.SetToolTip(AddButton(tools, "시간 바꾸기", ChangeTimes), "여러 동작의 기다리는 시간을 한꺼번에 바꿔요. (더하거나 빼기도 돼요)");
+                int[] sel = list.SelectedIndices.Cast<int>().ToArray();
+                miEdit.Enabled = sel.Length == 1;
+                miDelete.Enabled = miCopy.Enabled = sel.Length > 0;
+                miPaste.Enabled = Copied.Count > 0;
+                miClick.Enabled = sel.Length > 0 && ClickMerge.Find(Steps, sel).Count > 0;
+                miClickAll.Enabled = ClickMerge.Find(Steps).Count > 0;
+            };
+            list.ContextMenuStrip = rowMenu;
+            Disposed += delegate { rowMenu.Dispose(); };
+
+            // 12/16 자주 안 쓰는 일은 ⋯ 더보기와 줄 오른쪽 클릭 메뉴에
+            More.Font = Theme.Font(10f);
+            AddSelectAll(More);
+            SetKey(MenuItem(More, "동작 복사", CopySteps, "다른 매크로에 같은 동작을 넣고 싶을 때 써요. 줄을 고르고 누른 뒤, 이 창을 닫고 다른 매크로의 '매크로 편집'에서 '붙여넣기'를 눌러요."), "Ctrl+C");
+            SetKey(MenuItem(More, "붙여넣기", PasteSteps, "'동작 복사'로 담아 둔 동작을 고른 줄 뒤에(안 골랐으면 맨 끝에) 넣어요. 척척을 끄면 담아 둔 것은 사라져요."), "Ctrl+V");
+            AddExtraItems(More);
+            SetKey(miCopy, "Ctrl+C"); SetKey(miPaste, "Ctrl+V");
+            rowMenu.Items.Add(new ToolStripSeparator());
+            AddSelectAll(rowMenu);
+            AddExtraItems(rowMenu);
+            Disposed += delegate { More.Dispose(); };
 
             // 12/7 ② 고른 동작의 시간·횟수를 표에서 바로 고쳐요(여러 개를 골랐으면 모두에게)
-            var quick = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false };
-            quick.Controls.Add(new Label { Text = "고른 동작", AutoSize = true, Margin = new Padding(3, 9, 3, 3) });
-            quick.Controls.Add(new Label { Text = "시간(ms)", AutoSize = true, Margin = new Padding(3, 9, 3, 3) });
+            var quick = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, WrapContents = false, Padding = new Padding(0, 8, 0, 0) };
+            quick.Controls.Add(new Label { Text = "고른 줄", AutoSize = true, ForeColor = Theme.Sub, Margin = new Padding(0, 8, 6, 0) });
             quickWait = new NumericUpDown { Maximum = int.MaxValue / 2, Width = 90, AccessibleName = "고른 동작의 시간 (ms)", Enabled = false };
             quick.Controls.Add(quickWait);
+            quick.Controls.Add(new Label { Text = "ms", AutoSize = true, ForeColor = Theme.Sub, Margin = new Padding(2, 8, 6, 0) });
             quickWaitApply = AddButton(quick, "시간 적용", delegate
             {
                 int[] sel = Selection(); if (sel.Length == 0) return;
                 SetDelay((int)quickWait.Value, false, sel);
             });
-            quick.Controls.Add(new Label { Text = "횟수", AutoSize = true, Margin = new Padding(12, 9, 3, 3) });
             quickRepeat = new NumericUpDown { Minimum = 1, Maximum = MacroStep.MaxRepeat, Width = 70, AccessibleName = "고른 동작을 연달아 할 횟수", Enabled = false };
+            quickRepeat.Margin = new Padding(12, 3, 3, 3);
             quick.Controls.Add(quickRepeat);
+            quick.Controls.Add(new Label { Text = "번", AutoSize = true, ForeColor = Theme.Sub, Margin = new Padding(2, 8, 6, 0) });
             quickRepeatApply = AddButton(quick, "횟수 적용", delegate
             {
                 int[] sel = Selection(); if (sel.Length == 0) return;
                 int skipped = 0;
                 foreach (int i in sel) { if (Steps[i].CanRepeat) Steps[i].Repeat = (int)quickRepeat.Value; else skipped++; }
                 RefreshList(sel);
+                BraceFx.Play(list, sel.Where(i => Steps[i].CanRepeat).ToArray(), (int)quickRepeat.Value);   // 9차 · 반복 묶음 괄호
                 if (skipped > 0) Toast.Show("마우스를 누르고 떼는 동작은 횟수를 못 바꿔요. (" + skipped + "개는 그대로 뒀어요)");
             });
             quickWaitApply.Enabled = quickRepeatApply.Enabled = false;
-            tips.SetToolTip(quickWait, "고른 동작을 하기 전에 기다릴 시간이에요. 1000이 1초예요. '기다리기' 동작은 기다릴 시간 자체예요.");
+            quickWait.TextChanged += delegate { if (!settingQuick) { waitTyped = true; typedRows = list.SelectedIndices.Cast<int>().ToArray(); } };
+            quickRepeat.TextChanged += delegate { if (!settingQuick) { repeatTyped = true; typedRows = list.SelectedIndices.Cast<int>().ToArray(); } };
+            foreach (NumericUpDown box in new[] { quickWait, quickRepeat })
+            {
+                box.Leave += delegate { FlushQuick(); };
+                box.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; FlushQuick(); } };
+            }
+            tips.SetToolTip(quickWait, "고른 동작을 하기 전에 기다릴 시간이에요. 1000이 1초예요. '기다리기' 동작은 기다릴 시간 자체예요.\n숫자를 적고 다른 곳을 누르거나 [저장]하면 고른 동작에 바로 들어가요.");
             tips.SetToolTip(quickWaitApply, "위 시간을 고른 동작 모두에 넣어요.");
             tips.SetToolTip(quickRepeat, "고른 동작을 연달아 몇 번 할지 정해요. 1이면 한 번이에요. 클릭·글자 입력·키·기다리기·글자/그림 찾기에만 써요.");
             tips.SetToolTip(quickRepeatApply, "위 횟수를 고른 동작에 넣어요. 같은 일을 여러 번 할 때 동작을 복사하지 않아도 돼요.");
             list.SelectedIndexChanged += delegate { SyncQuick(); };
 
-            var word = new TextBox { Width = 245, AccessibleName = "넣을 단어 또는 문장" };
-            words.Controls.Add(new Label { Text = "넣을 글", AutoSize = true, Margin = new Padding(3, 9, 3, 3) });
-            words.Controls.Add(word);
-            AddButton(words, "앞에 넣기", delegate { InsertText(word.Text, -1); });
-            AddButton(words, "뒤에 넣기", delegate { InsertText(word.Text, 1); });
-            AddButton(words, "끝에 넣기", delegate { InsertText(word.Text, 0); });
-
-            Button cancel = AddButton(footer, "취소", delegate { DialogResult = DialogResult.Cancel; });
+            var footer = new FamilyFoot();
+            Button cancel = footer.Add("취소", FamilyKind.Normal, delegate { DialogResult = DialogResult.Cancel; });
             CancelButton = cancel;
-            Button save = AddButton(footer, "저장", null);
+            Button save = footer.Add("저장", FamilyKind.Primary, null);
             save.DialogResult = DialogResult.OK;
-            // 12/3 묶음3: 설정 > 매크로에 있던 두 단축키를 여기로 옮겼어요. 키 동작·저장 자리는 그대로예요.
-            var keys = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, WrapContents = false };
-            keys.Controls.Add(new Label { Text = "키 바꾸기", AutoSize = true, Margin = new Padding(3, 9, 3, 3) });
-            AddShortcutKey(keys, "macro_next", "다음 단계 단축키");
-            AddShortcutKey(keys, "mouse_coords", "마우스 좌표 단축키");
-            Controls.AddRange(new Control[] { list, keys, footer, quick, words, tools, actions, modes, triggers });
+            save.Click += delegate { FlushQuick(); };
+            // 12/3 묶음3: 설정 > 매크로에 있던 두 단축키. 바꾸기는 ⋯ 더보기에, 지금 키는 아래 줄 왼쪽에
+            footer.Controls.Remove(footer.Status);
+            keysNow.ForeColor = Theme.Sub; keysNow.Font = Theme.Font(9f);
+            footer.Controls.Add(keysNow); keysNow.BringToFront();
+            RefreshKeys();
+            stepsCard = new FamilyCard("동작 목록") { Dock = DockStyle.Fill };
+            stepsCard.Controls.Add(list); stepsCard.Controls.Add(quick); stepsCard.Controls.Add(actions);
+            list.BringToFront();
+            var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 10, 16, 10) };
+            body.Controls.Add(stepsCard);
+            body.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8 });
+            body.Controls.Add(startCard);
+            Controls.Add(body); Controls.Add(footer);
+            Controls.Add(new FamilyHead("매크로 고치기 · " + (string.IsNullOrWhiteSpace(macro.Name) ? "매크로 " + Slots.Nums[slot] : macro.Name),
+                "동작을 순서대로 쌓아요. 줄을 오른쪽 클릭하면 더 많은 일을 할 수 있어요."));
             KeyPreview = true;
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.Control && e.KeyCode == Keys.Z && !(ActiveControl is TextBoxBase) && !(ActiveControl is NumericUpDown)) { e.SuppressKeyPress = true; Undo(); }
+                else if (e.Control && e.KeyCode == Keys.C && ActiveControl == list) { e.SuppressKeyPress = true; CopySteps(); }
+                else if (e.Control && e.KeyCode == Keys.V && ActiveControl == list) { e.SuppressKeyPress = true; PasteSteps(); }
+                else if (e.Control && e.KeyCode == Keys.A && ActiveControl == list) { e.SuppressKeyPress = true; SelectAllSteps(); }
             };
-            ClientSize = new Size(680, 590);
-            if (macro.HasRemovedMovement)
-                Controls.Add(new Label { Text = Macro.MovementNote, Dock = DockStyle.Top, Height = 25, ForeColor = Theme.Sub });
             BackColor = Theme.Back;
             ForeColor = Theme.Ink;
             RefreshList(new int[0]);
+            tips.SetToolTip(save, "바꾼 내용을 남기고 창을 닫아요.");
+            tips.SetToolTip(cancel, "바꾼 것을 버리고 닫아요.");
+            foreach (string id in new[] { "macro_next", "mouse_coords" }) Draft.Default("단축키." + id, Hotkeys.ById(id).Default);
+            opened = State();
+            SaveAsk.Attach(this, cancel, delegate { return State() != opened || Draft.Dirty; },
+                delegate { DialogResult = DialogResult.OK; return true; }, delegate { Draft.Undo(); });
         }
 
-        void AddShortcutKey(FlowLayoutPanel row, string id, string name)
+        void ChangeKey(string id)
         {
-            HotkeyDef d = Hotkeys.ById(id);
-            Label now = new Label { Text = Hotkeys.Show(d), AutoSize = true, Margin = new Padding(0, 9, 16, 3), Name = id };
-            AddButton(row, name, delegate { if (ChangeShortcut != null) ChangeShortcut(d); now.Text = Hotkeys.Show(d); });
-            row.Controls.Add(now);
+            if (ChangeShortcut != null) ChangeShortcut(Hotkeys.ById(id));
+            RefreshKeys();
+        }
+
+        void RefreshKeys()
+        {
+            keysNow.Text = "다음 단계 " + Hotkeys.Show(Hotkeys.ById("macro_next")) + " · 좌표 " + Hotkeys.Show(Hotkeys.ById("mouse_coords"));
+        }
+
+        void SelectAllSteps()
+        {
+            foreach (ListViewItem item in list.Items) item.Selected = true;
+            list.Focus();
+        }
+
+        static void SetKey(ToolStripMenuItem item, string key) { item.ShortcutKeyDisplayString = key; }
+
+        void AddSelectAll(ContextMenuStrip menu) { SetKey(MenuItem(menu, "전체 선택", SelectAllSteps, "모든 동작 줄을 골라요."), "Ctrl+A"); }
+
+        // ⋯ 더보기와 줄 오른쪽 클릭 메뉴에 똑같이 넣는 것
+        void AddExtraItems(ContextMenuStrip menu)
+        {
+            menu.Items.Add(new ToolStripSeparator());
+            // 9차 · 단계 끄기: 지우지 않고 잠깐 빼요(줄이 흐려지고 가운데 줄이 그어져요 · 재생 때 건너뛰어요)
+            var off = MenuItem(menu, "이 단계 끄기", ToggleOff, "고른 동작을 지우지 않고 잠깐 빼요. 목록에서 회색 줄 그은 글씨로 보이고, 재생할 때 건너뛰어요. 다시 누르면 켜져요(Ctrl+Z로 되돌릴 수도 있어요).");
+            menu.Opening += delegate { off.Text = AllOff() ? "이 단계 켜기" : "이 단계 끄기"; off.Enabled = list.SelectedIndices.Count > 0; };
+            MenuItem(menu, "글 넣기 (앞 · 뒤 · 끝)…", ShowInsertText, "적은 글을 고른 동작 앞이나 뒤, 또는 맨 끝에 '글자 입력'으로 넣어요.");
+            var click = new ToolStripMenuItem("클릭 설정") { ToolTipText = "화면을 눌러 클릭할 자리를 정해 맨 끝에 넣어요." };
+            string[] clickNames = { "왼쪽 클릭", "오른쪽 클릭", "왼쪽 더블클릭", "오른쪽 더블클릭" };
+            string[] clickActions = { "lclick", "rclick", "double", "rdouble" };
+            for (int i = 0; i < clickNames.Length; i++)
+            {
+                string action = clickActions[i];
+                click.DropDownItems.Add(clickNames[i], null, delegate { CaptureClick(action); });
+            }
+            menu.Items.Add(click);
+            MenuItem(menu, "시간 한꺼번에 바꾸기…", ChangeTimes, "여러 동작의 기다리는 시간을 한꺼번에 바꿔요. (더하거나 빼기도 돼요)");
+            menu.Items.Add(new ToolStripSeparator());
+            MenuItem(menu, "다음 단계 단축키 바꾸기…", delegate { ChangeKey("macro_next"); }, "'한 단계씩 실행'에서 다음 동작으로 넘기는 키를 바꿔요.");
+            MenuItem(menu, "마우스 좌표 단축키 바꾸기…", delegate { ChangeKey("mouse_coords"); }, "커서 위치 숫자를 복사하는 키를 바꿔요.");
+        }
+
+        // 9차 · 단계 끄기: 고른 줄이 모두 꺼져 있으면 켜고, 아니면 끔(끌 때만 줄이 흐려지며 가운데 줄이 그어져요)
+        bool AllOff() { int[] sel = list.SelectedIndices.Cast<int>().ToArray(); return sel.Length > 0 && sel.All(i => i < Steps.Count && Steps[i].Off); }
+        internal void ToggleOff()
+        {
+            FlushQuick();
+            int[] sel = Selection(); if (sel.Length == 0) return;
+            bool turnOff = !AllOff();
+            foreach (int i in sel) Steps[i].Off = turnOff;
+            RefreshList(sel);
+            if (turnOff) StepOffFx.Play(list, sel[0]);
+        }
+        Font offFont;
+        static string ActionText(MacroStep s) { return (s.Off ? "(끔) " : "") + s.DescribeAction(); }
+
+        void ShowInsertText()
+        {
+            using (var f = new InsertTextForm(InsertText)) { Soft.Skin(f); f.ShowDialog(this); }
         }
 
         void EditSelected()
@@ -4794,21 +5699,26 @@ namespace CheokCheok
                 {
                     index = Steps.Count;
                     Steps.Add(editor.Step);
+                    RefreshList(new[] { index });
+                    // 8차 · 키 누르기·글자 입력 줄은 오른쪽에서 미끄러져 마지막 줄에 들어와요(끄면 바로 생겨요)
+                    if (editor.Step.Kind == "키 누르기" || editor.Step.Kind == "글자 입력") RowInFx.Play(list, "keyslide", new[] { index }, null, RowInFx.Mode.Right);
+                    return;
                 }
                 else Steps[index] = editor.Step;
                 RefreshList(new[] { index });
             }
         }
 
-        static void AddField(FlowLayoutPanel row, string label, Control field)
+        static void AddField(TableLayoutPanel grid, string label, Control field, int column, int row)
         {
-            row.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(3, 9, 3, 3) });
-            if (field != null) row.Controls.Add(field);
+            grid.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Sub, Margin = new Padding(0, 8, 3, 3) }, column, row);
+            field.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            grid.Controls.Add(field, column + 1, row);
         }
 
-        static Button AddButton(FlowLayoutPanel row, string text, Action click)
+        static Button AddButton(FlowLayoutPanel row, string text, Action click, FamilyKind kind = FamilyKind.Normal)
         {
-            var b = new Button { Text = text, AutoSize = true, MinimumSize = new Size(66, 28) };
+            var b = new FamilyButton(text, kind);
             if (click != null) b.Click += delegate { click(); };
             row.Controls.Add(b);
             return b;
@@ -4832,6 +5742,14 @@ namespace CheokCheok
             }
             known = Steps.Select(s => s.Copy()).ToList();
             knownSig = sig;
+            ShowCount();
+        }
+
+        // 카드 오른쪽: 동작 수와 기다리는 시간 합(실행 속도에 따라 달라 '약')
+        void ShowCount()
+        {
+            long ms = Steps.Sum(s => (long)s.Wait * (s.CanRepeat ? s.Repeat : 1));
+            stepsCard.Info.Text = Steps.Count + "개 · 기다림 약 " + (ms / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + "초";
         }
 
         void Undo()
@@ -4844,23 +5762,65 @@ namespace CheokCheok
             known = before.Select(s => s.Copy()).ToList();
             knownSig = string.Join("\n", Steps.Select(s => s.Save()).ToArray());
             RefreshList(new int[0]);
+            ShowCount();
+        }
+
+        // 12/9 적어 둔 시간·횟수를 적을 때 골라 둔 동작에 넣어요('고른 동작' 칸)
+        void FlushQuick()
+        {
+            if (settingQuick || (!waitTyped && !repeatTyped)) return;
+            decimal wait = 0, times = 0;   // 숫자 칸과 같은 규칙으로 읽어요(1,000 처럼 적어도 같은 값)
+            bool hasWait = waitTyped && decimal.TryParse(quickWait.Text, out wait);
+            bool hasTimes = repeatTyped && decimal.TryParse(quickRepeat.Text, out times);
+            waitTyped = repeatTyped = false;
+            foreach (int i in typedRows)
+            {
+                if (i >= Steps.Count || i >= list.Items.Count) continue;
+                if (hasWait)
+                {
+                    Steps[i].Wait = (int)Math.Round(Math.Max(0, Math.Min(quickWait.Maximum, wait)), MidpointRounding.AwayFromZero);
+                    list.Items[i].SubItems[2].Text = ActionText(Steps[i]);   // '기다리기' 줄은 설명에도 시간이 있어요
+                    list.Items[i].SubItems[3].Text = Steps[i].Wait.ToString();
+                }
+                if (hasTimes && Steps[i].CanRepeat)
+                {
+                    Steps[i].Repeat = (int)Math.Round(Math.Max(1, Math.Min(MacroStep.MaxRepeat, times)), MidpointRounding.AwayFromZero);
+                    list.Items[i].SubItems[4].Text = Steps[i].Repeat.ToString();
+                }
+            }
+            SettleQuick();
+            Track();
+            if (undoButton != null) undoButton.Enabled = undo.Count > 0;
+        }
+
+        // 숫자 칸이 '치는 중' 상태면 다음에 넣는 값을 옛 글로 덮어써서, 먼저 확정해 둬요(Value 를 읽으면 확정)
+        void SettleQuick()
+        {
+            settingQuick = true;
+            try { decimal settled = quickWait.Value + quickRepeat.Value; }
+            finally { settingQuick = false; }
         }
 
         // 고른 동작의 시간·횟수를 아래 칸에 보여줘요
         void SyncQuick()
         {
+            FlushQuick();
             int[] sel = list.SelectedIndices.Cast<int>().ToArray();
             bool any = sel.Length > 0;
             quickWait.Enabled = quickWaitApply.Enabled = any;
             quickRepeat.Enabled = quickRepeatApply.Enabled = any && sel.Any(i => Steps[i].CanRepeat);
             if (!any) return;
+            SettleQuick();
+            settingQuick = true;
             quickWait.Value = Math.Max(0, Math.Min(quickWait.Maximum, Steps[sel[0]].Wait));
             MacroStep r = sel.Select(i => Steps[i]).FirstOrDefault(s => s.CanRepeat);
             quickRepeat.Value = r == null ? 1 : Math.Max(1, Math.Min(MacroStep.MaxRepeat, r.Repeat));
+            settingQuick = false;
         }
 
         void RefreshList(IEnumerable<int> selection)
         {
+            waitTyped = repeatTyped = false;   // 목록이 새로 짜이면 자리 번호가 달라져요(넣을 건 그 전에 이미 들어갔어요)
             Track();
             if (undoButton != null) undoButton.Enabled = undo.Count > 0;
             list.BeginUpdate();
@@ -4868,10 +5828,16 @@ namespace CheokCheok
             for (int i = 0; i < Steps.Count; i++)
             {
                 MacroStep step = Steps[i];
-                list.Items.Add(new ListViewItem(new string[] {
+                var item = new ListViewItem(new string[] {
                     (i + 1).ToString(), step.Kind,
-                    step.DescribeAction(), step.Wait.ToString(), step.CanRepeat ? step.Repeat.ToString() : "-"
-                }));
+                    ActionText(step), step.Wait.ToString(), step.CanRepeat ? step.Repeat.ToString() : "-"
+                });
+                if (step.Off)   // 9차 · 꺼 둔 단계: 회색 + 줄 그은 글씨(어느 화면 스킨에서도 읽히는 회색)
+                {
+                    if (offFont == null) offFont = new Font(list.Font, FontStyle.Strikeout);
+                    item.ForeColor = Theme.Readable(Theme.Sub, 4.6, list.BackColor); item.Font = offFont;
+                }
+                list.Items.Add(item);
             }
             int first = -1;
             foreach (int i in selection)
@@ -4912,6 +5878,7 @@ namespace CheokCheok
             if (dragRow < 0 || !list.ClientRectangle.Contains(point) || list.TopItem == null)
             {
                 list.ShowDropLine(-1);
+                RowGapFx.Hide();
                 return;
             }
 
@@ -4934,21 +5901,86 @@ namespace CheokCheok
             dropBoundary = index + (after ? 1 : 0);
             list.ShowDropLine(Math.Min(list.ClientSize.Height - 1, after ? bounds.Bottom : bounds.Top));
             e.Effect = DragDropEffects.Move;
+            // 9차 · 순서 바꾸기 비켜섬: 놓으면 줄이 실제로 움직이는 자리에서만, 놓을 자리 아래 줄들이 비켜서 틈을 열어요
+            if ((dropBoundary > dragRow ? dropBoundary - 1 : dropBoundary) != dragRow) RowGapFx.Show(list, dropBoundary); else RowGapFx.Hide();
+        }
+
+        static ToolStripMenuItem MenuItem(ContextMenuStrip menu, string text, Action click, string tip)
+        {
+            var item = new ToolStripMenuItem(text, null, delegate { click(); }) { ToolTipText = tip };
+            menu.Items.Add(item);
+            return item;
+        }
+
+        void DeleteSteps()
+        {
+            FlushQuick();
+            int[] selected = Selection();
+            if (selected.Length == 0) return;
+            if (SkinBox.Show(this, "고른 동작 " + selected.Length + "개를 지울까요?", "척척 도우미", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            for (int i = selected.Length - 1; i >= 0; i--) Steps.RemoveAt(selected[i]);
+            RefreshList(new int[0]);
+        }
+
+        // 누름·뗌 → 클릭. '되돌리기'(Ctrl+Z)로 살릴 수 있고, [저장]해야 남아요
+        void ToClicks(bool all)
+        {
+            FlushQuick();
+            int[] sel = list.SelectedIndices.Cast<int>().ToArray();
+            List<int> pairs = ClickMerge.Find(Steps, all ? null : sel);
+            if (pairs.Count == 0) { Toast.Show("바꿀 수 있는 누름·뗌 짝이 없어요. " + ClickMerge.Skip); return; }
+            if (SkinBox.Show(this, ClickMerge.Ask(pairs.Count), "척척 도우미", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            var made = new List<int>();
+            List<MacroStep> result = ClickMerge.Apply(Steps, pairs, made);
+            Steps.Clear();
+            Steps.AddRange(result);
+            RefreshList(made);
+        }
+
+        void CopySteps()
+        {
+            FlushQuick();
+            int[] selected = Selection();
+            if (selected.Length == 0) return;
+            Copied.Clear();
+            Copied.AddRange(selected.Select(i => Steps[i].Copy()));
+            Toast.Show("동작 " + Copied.Count + "개를 복사했어요.\n다른 매크로의 '매크로 편집'에서 '⋯ 더보기 > 붙여넣기'(Ctrl+V)를 누르면 들어가요.");
+        }
+
+        void PasteSteps()
+        {
+            FlushQuick();
+            if (Copied.Count == 0) { Toast.Show("붙여넣을 동작이 없어요. 먼저 줄을 고르고 '⋯ 더보기 > 동작 복사'(Ctrl+C)를 눌러 주세요."); return; }
+            int[] selected = list.SelectedIndices.Cast<int>().ToArray();
+            int at = selected.Length > 0 ? selected.Max() + 1 : Steps.Count;
+            Steps.InsertRange(at, Copied.Select(s => s.Copy()));
+            RefreshList(Enumerable.Range(at, Copied.Count).ToArray());
         }
 
         void MoveRow(int from, int boundary)
         {
             int to = boundary > from ? boundary - 1 : boundary;
             if (from == to) return;
+            MacroStep[] before = Steps.Count <= 600 && Fx.On("rows") ? Steps.ToArray() : null;   // 줄이 너무 많으면 효과 없이 바로
             MacroStep step = Steps[from];
             Steps.RemoveAt(from);
             Steps.Insert(to, step);
             RefreshList(new[] { to });
+            if (before != null) RowSwapFx.Play(list, OldIndexes(before));   // 옮긴 줄과 밀린 줄이 자리를 바꾸며 미끄러짐
+        }
+
+        // 새 번호마다 그 동작이 옮기기 전에 있던 번호(같은 동작 개체로 찾아요)
+        int[] OldIndexes(MacroStep[] before)
+        {
+            var map = new int[Steps.Count];
+            for (int i = 0; i < map.Length; i++) { map[i] = -1; for (int o = 0; o < before.Length; o++) if (object.ReferenceEquals(before[o], Steps[i])) { map[i] = o; break; } }
+            return map;
         }
 
         void MoveSteps(int direction)
         {
             int[] selected = Selection();
+            MacroStep[] before = Steps.Count <= 600 && Fx.On("rows") ? Steps.ToArray() : null;   // 줄이 너무 많으면 효과 없이 바로
             if (direction > 0) Array.Reverse(selected);
             var occupied = new HashSet<int>(selected);
             foreach (int i in selected)
@@ -4962,6 +5994,7 @@ namespace CheokCheok
                 occupied.Add(next);
             }
             RefreshList(occupied.OrderBy(i => i));
+            if (before != null) RowSwapFx.Play(list, OldIndexes(before));
         }
 
         void CaptureClick(string action)
@@ -5002,6 +6035,7 @@ namespace CheokCheok
             {
                 Steps.Add(new MacroStep { Text = text });
                 RefreshList(new int[] { Steps.Count - 1 });
+                RowInFx.Play(list, "keyslide", new[] { Steps.Count - 1 }, null, RowInFx.Mode.Right);   // 8차 · 새 글자 입력 줄이 오른쪽에서 미끄러져 들어와요
                 return;
             }
             int[] selected = Selection();
@@ -5018,10 +6052,13 @@ namespace CheokCheok
     public sealed class MacroStepForm : Form
     {
         readonly NumericUpDown delay;
+        internal WaitBar waitBar;                // 9차 · 대기 시간 막대
+        internal BranchView branchView;          // 9차 · 조건 갈림길
         readonly TextBox value;
         readonly ComboBox button, position, source;
         readonly CheckBox doubleClick;
         readonly NumericUpDown wordSec;
+        TextBox escBox;   // '키 누르기' 칸: Esc 도 넣을 수 있는 키라 창 닫기보다 먼저 받아요
         Label error;
         Point? target;
         // 12/7 ③ 그림 보이면 클릭
@@ -5030,6 +6067,7 @@ namespace CheokCheok
         PictureBox imgThumb;
         Label imgResult;
         string areaText = "front";
+        ComboBox wordArea;
         readonly ToolTip tips = new ToolTip { AutoPopDelay = 25000, InitialDelay = 350 };
         public MacroStep Step { get; private set; }
 
@@ -5070,6 +6108,7 @@ namespace CheokCheok
                     if (!imgName.Items.Contains(saved)) imgName.Items.Add(saved);
                     imgName.SelectedItem = saved;
                 }
+                TryImage("등록했어요. ");   // 12/9 등록하자마자 그 자리와 점수를 보여 줘요
             };
             pickRow.Controls.Add(imgName); pickRow.Controls.Add(shoot);
             fields.Controls.Add(pickRow);
@@ -5096,17 +6135,7 @@ namespace CheokCheok
             areaText = Step.Act == "img" && !string.IsNullOrEmpty(Step.Area) ? Step.Area : "front";
             imgArea.SelectedIndex = areaText == "screen" ? 1 : areaText.StartsWith("r:") ? 2 : 0;
             Button pickArea = new Button { Text = "영역 고르기", AutoSize = true };
-            pickArea.Click += delegate
-            {
-                Bitmap crop = null;
-                Rectangle got = WhileHidden<Rectangle>(delegate { return RegionPickForm.Pick(null, "찾을 범위를 끌어서 고르세요 · Esc 취소", out crop); });
-                if (crop != null) crop.Dispose();
-                if (got.IsEmpty) return;
-                areaText = ImageFind.RectText(got);
-                imgArea.SelectedIndex = 2;
-                imgArea.Items[2] = "내가 고른 영역 (" + got.Width + "×" + got.Height + ")";
-                imgArea.SelectedIndex = 2;
-            };
+            pickArea.Click += delegate { PickArea(imgArea, 2); };
             imgArea.SelectedIndexChanged += delegate
             {
                 if (imgArea.SelectedIndex == 0) areaText = "front"; else if (imgArea.SelectedIndex == 1) areaText = "screen";
@@ -5134,25 +6163,152 @@ namespace CheokCheok
             missRow.Controls.Add(imgMiss);
             fields.Controls.Add(missRow);
             tips.SetToolTip(imgMiss, "정해 둔 시간 안에 그림이 안 나타났을 때 어떻게 할지예요. 중요한 단계면 '멈추기'를 권해요.");
+            // 9차 · 조건 갈림길: 보이면 / 안 보이면 두 갈래 선(못 찾으면 설정을 바꾸면 다시 그어져요)
+            branchView = new BranchView(delegate { return "이 그림이 화면에 보이나요?"; }, delegate { return imgMiss.SelectedIndex == 1 ? "매크로 멈춤" : "다음 동작"; });
+            tips.SetToolTip(branchView, "언제: 그림을 못 찾았을 때 어떻게 되는지 확인할 때. 어떻게: 실행하면 그림이 보일 때와 안 보일 때 어디로 가는지 두 갈래로 보여 줘요. '끝내 못 찾으면'을 바꾸면 선이 다시 그어져요.");
+            fields.Controls.Add(branchView);
+            imgMiss.SelectedIndexChanged += delegate { branchView.Replay(); };
+            Shown += delegate { branchView.Replay(); };
 
             Button now = new Button { Text = "지금 찾아보기", AutoSize = true };
             imgResult = new Label { AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub };
-            now.Click += delegate
-            {
-                if (imgName.SelectedItem == null) { imgResult.Text = "먼저 그림을 골라 주세요."; return; }
-                string area = areaText == "front" ? "screen" : areaText;
-                if (area.Length == 0) { imgResult.Text = "찾을 영역을 먼저 골라 주세요."; return; }
-                Rectangle spot = Rectangle.Empty; string said = null;
-                string pickedName = (string)imgName.SelectedItem; int acc = (int)imgAcc.Value;
-                WhileHidden<bool>(delegate { said = ImageFind.TryOnce(pickedName, acc, area, out spot); return true; });
-                imgResult.Text = said + (areaText == "front" ? "\n(찾아보기는 이 창 뒤의 화면 전체에서 찾아요. 실행할 땐 그때 맨 앞 창 안만 봐요.)" : "");
-                if (!spot.IsEmpty) AutoPressSpot.Flash(spot);
-            };
+            now.Click += delegate { TryImage(""); };
             fields.Controls.Add(now);
             fields.Controls.Add(imgResult);
-            tips.SetToolTip(now, "지금 화면에서 이 그림이 찾아지는지 한 번 확인해요. 찾으면 그 자리를 빨간 테두리로 보여 주고, 누르지는 않아요.");
+            tips.SetToolTip(now, "지금 화면에서 이 그림이 찾아지는지 한 번 확인해요. 찾으면 그 자리를 빨간 테두리와 점수로 보여 주고, 못 찾으면 가장 닮은 곳(주황)과 까닭을 알려 줘요. 누르지는 않아요.");
             fields.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub,
                 Text = "내 화면에 보이는 그림만 이 PC 안에서 비교해요(밖으로 안 보내요). 결제·로그인·약관·삭제·보안 창에서는 늘 안 눌러요." });
+        }
+
+        // 화면을 얼려 놓고 끌어서 고른 영역을 areaText 에 담고, 고르기 상자의 at 번째를 골라 크기를 보여 줘요(그림·글자 공용)
+        void PickArea(ComboBox box, int at)
+        {
+            Bitmap crop = null;
+            Rectangle got = WhileHidden<Rectangle>(delegate { return RegionPickForm.Pick(null, "찾을 범위를 끌어서 고르세요 · Esc 취소", out crop); });
+            if (crop != null) crop.Dispose();
+            if (got.IsEmpty) return;
+            areaText = ImageFind.RectText(got);
+            box.SelectedIndex = at;
+            box.Items[at] = PickedLabel(got);
+            box.SelectedIndex = at;
+        }
+        static string PickedLabel(Rectangle r) { return "내가 고른 영역 (" + r.Width + "×" + r.Height + ")"; }
+
+        void BuildWordArea(FlowLayoutPanel fields)
+        {
+            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+            wordArea = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190, AccessibleName = "글자 찾는 범위" };
+            wordArea.Items.AddRange(new object[] { "맨 앞 창 전체에서", "내가 고른 영역에서" });
+            areaText = Step.Act == "word" && Step.Area != null && Step.Area.StartsWith("r:") ? Step.Area : "front";
+            Rectangle had;
+            if (areaText.StartsWith("r:") && ImageFind.TryRect(areaText.Substring(2), out had)) wordArea.Items[1] = PickedLabel(had);
+            wordArea.SelectedIndex = areaText == "front" ? 0 : 1;
+            wordArea.SelectedIndexChanged += delegate
+            {
+                if (wordArea.SelectedIndex == 0) areaText = "front"; else if (!areaText.StartsWith("r:")) areaText = "";
+            };
+            var pick = new Button { Text = "영역 고르기", AutoSize = true };
+            pick.Click += delegate { PickArea(wordArea, 1); };
+            row.Controls.Add(new Label { Text = "찾는 범위", AutoSize = true, Margin = new Padding(3, 7, 3, 0) });
+            row.Controls.Add(wordArea); row.Controls.Add(pick);
+            fields.Controls.Add(row);
+            fields.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub,
+                Text = "같은 글자가 여러 곳에 있으면 [영역 고르기]로 누를 곳 둘레를 끌어 주세요. 그 안의 글자만 눌러요." });
+            tips.SetToolTip(wordArea, "보통은 '맨 앞 창 전체'면 돼요. 영역은 실행할 때 맨 앞 창과 겹치는 부분만 봐요. 창 위치가 바뀌면 다시 골라 주세요.");
+            tips.SetToolTip(pick, "화면을 얼려 놓고 찾을 범위를 끌어서 골라요. Esc 를 누르면 취소돼요.");
+        }
+
+        void TryImage(string before)
+        {
+            if (imgResult == null) return;
+            if (imgName.SelectedItem == null) { imgResult.Text = "먼저 그림을 골라 주세요."; return; }
+            string area = areaText == "front" ? "screen" : areaText;
+            if (area.Length == 0) { imgResult.Text = "찾을 영역을 먼저 골라 주세요."; return; }
+            Rectangle spot = Rectangle.Empty, other = Rectangle.Empty; string said = null; int score = 0, otherScore = 0;
+            string pickedName = (string)imgName.SelectedItem; int acc = (int)imgAcc.Value;
+            AutoPressSpot.Clear();
+            WhileHidden<bool>(delegate { said = ImageFind.TryOnce(pickedName, acc, area, out spot, out score, out other, out otherScore); return true; });
+            imgResult.Text = before + said + (areaText == "front" ? "\n(찾아보기는 이 창 뒤의 화면 전체에서 찾아요. 실행할 땐 그때 맨 앞 창 안만 봐요.)" : "");
+            AutoPressSpot.Add(spot, AutoPressSpot.Red, "찾음 " + score + "%");
+            AutoPressSpot.Add(other, AutoPressSpot.Orange, "닮음 " + otherScore + "%");
+        }
+
+        // 12/9 '글자 보이면 클릭'의 '지금 찾아보기': 이 창 뒤 화면 전체를 한 번 읽어 어디서 읽히는지 보여 줘요(누르지 않음)
+        // 결과가 늘어 창이 길어지면 화면 안으로 올려요(아래 [확인] 단추가 안 잘리게)
+        void KeepOnScreen()
+        {
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            if (Visible && Bottom > wa.Bottom && Top > wa.Top) Top = Math.Max(wa.Top, wa.Bottom - Height);
+        }
+
+        // 👀 위치만 보기: 실행할 때와 똑같은 방법으로 찾아 누를 자리만 보여 줘요(누르지 않음)
+        void LookWord(Label result)
+        {
+            string word = value.Text.Trim();
+            if (word.Length == 0) { result.Text = "찾을 글자를 먼저 적어 주세요."; return; }
+            Rectangle picked = Rectangle.Empty;
+            if (areaText.Length == 0 || (areaText != "front" && !ImageFind.TryRect(areaText.Substring(2), out picked))) { result.Text = "찾을 영역을 먼저 골라 주세요."; return; }
+            var spots = new List<Rectangle>(); string said = "", title = "";
+            AutoPressSpot.Clear();
+            WhileHidden<bool>(delegate
+            {
+                IntPtr behind = AutoPress.Behind(picked);
+                title = AutoPress.TitleFor(behind);
+                said = AutoPress.MacroWordRun(word, 1, delegate { return false; }, delegate { return false; }, areaText, delegate(Rectangle r) { spots.Add(r); }, true, delegate { return behind; });
+                return true;
+            });
+            bool found = said.StartsWith("👀");
+            foreach (Rectangle r in spots)
+                if (found) AutoPressSpot.Press(r, word, 2500); else AutoPressSpot.Add(r, AutoPressSpot.Orange, "후보 · 안 누름");
+            result.Text = (title.Length == 0 ? "" : "‘" + (title.Length > 24 ? title.Substring(0, 24) + "…" : title) + "’ 창에서: ") + said
+                + (found ? "\n실행하면 빨간 테두리의 점 자리를 눌러요. 지금은 누르지 않았어요." : "\n지금은 누르지 않았어요.");
+        }
+
+        void TryWord(Label result, Label readTitle, TextBox readList)
+        {
+            readTitle.Visible = readList.Visible = false;
+            string word = value.Text.Trim();
+            if (word.Length == 0) { result.Text = "찾을 글자를 먼저 적어 주세요."; return; }
+            Rectangle area = SystemInformation.VirtualScreen;
+            Rectangle picked = Rectangle.Empty;   // 고른 영역(찍은 화면 안 좌표) · 없으면 전체
+            if (areaText.Length == 0 || (areaText != "front" && !ImageFind.TryRect(areaText.Substring(2), out picked))) { result.Text = "찾을 영역을 먼저 골라 주세요."; return; }
+            if (!picked.IsEmpty) picked.Offset(-area.X, -area.Y);
+            string where = picked.IsEmpty ? "" : "고른 영역 안에서 ";
+            List<KeyValuePair<RectangleF, string>> hits = null; AutoPressOcr.Page page = null; string problem = null;
+            var seen = new List<AutoPressOcr.Page>();
+            AutoPressSpot.Clear();
+            WhileHidden<bool>(delegate
+            {
+                try
+                {
+                    using (Bitmap shot = ImageFind.Grab(area))
+                    {
+                        hits = AutoPressOcr.Find(shot, word, out page, picked, seen);
+                        if (seen.Count == 1) seen.Add(AutoPressOcr.ReadBig(shot));   // 바로 찾았으면 목록용으로 한 번 더 읽어요
+                    }
+                }
+                catch (Exception e) { problem = e.Message; }
+                return true;
+            });
+            if (problem != null) { result.Text = "화면 글자를 읽지 못했어요: " + problem; return; }
+            if (hits == null) { result.Text = "이 PC에 글자 읽기(한국어) 언어가 없어요. '그림 보이면 클릭'을 써 주세요."; return; }
+            var lines = AutoPressOcr.ReadLines(seen.Where(p => p != null).ToList(), picked);
+            readTitle.Text = "읽은 글자 " + lines.Count + "줄" + (picked.IsEmpty ? " (화면 전체)" : " (고른 영역)");
+            readList.Text = lines.Count == 0 ? "(읽힌 글자가 없어요)" : string.Join("\r\n", lines.ToArray());
+            readTitle.Visible = readList.Visible = true;
+            Func<RectangleF, Rectangle> at = delegate(RectangleF b) { return new Rectangle(area.X + (int)b.X, area.Y + (int)b.Y, Math.Max(2, (int)b.Width), Math.Max(2, (int)b.Height)); };
+            foreach (var h in hits.Take(5)) AutoPressSpot.Add(at(h.Key), AutoPressSpot.Red, "읽음 100%");
+            if (hits.Count == 1) result.Text = "찾았어요! " + where + "빨간 테두리 자리에서 똑같이 읽혔어요(100%). 눌러 보지는 않았어요.";
+            else if (hits.Count > 1) result.Text = "⚠ " + where + hits.Count + "곳에서 읽혀요(빨간 테두리). 실행할 때 맨 앞 창에 두 개 이상이면 안 눌러요. " + (picked.IsEmpty ? "[영역 고르기]로 좁히거나, " : "영역을 더 좁게 고르거나, ") + "더 긴 글자를 적거나 '그림 보이면 클릭'을 써 주세요.";
+            else
+            {
+                string read; RectangleF box;
+                int percent = AutoPressOcr.Closest(AutoPressOcr.Only(page, picked), word, out read, out box);
+                if (percent >= 40) AutoPressSpot.Add(at(box), AutoPressSpot.Orange, "‘" + read + "’ " + percent + "%");
+                result.Text = "못 찾았어요. " + (picked.IsEmpty ? "" : "(고른 영역 안만 봤어요) ") + (percent >= 40 ? "가장 비슷하게 읽힌 것은 ‘" + read + "’ " + percent + "%(주황 테두리)예요." : "비슷한 글자도 못 읽었어요.")
+                    + "\n글자를 화면에 보이는 그대로 적었는지, 가려지지 않았는지 확인해 주세요. 작거나 색 위의 글자는 잘 안 읽혀요 → '그림 보이면 클릭'으로 다시 찍는 게 좋아요."
+                    + "\n(실행할 땐 맨 앞 창의 단추 이름으로도 먼저 찾아요.)";
+            }
         }
 
         public MacroStepForm(string kind, MacroStep original)
@@ -5181,8 +6337,14 @@ namespace CheokCheok
                 case "키 누르기":
                     value = new TextBox { Width = 350, AccessibleName = kind };
                     value.Text = kind == "글자 입력" ? (Step.Text ?? "") : Step.IsChord ? Step.DescribeAction() : "";
-                    fields.Controls.Add(new Label { AutoSize = true, Text = kind == "글자 입력" ? "입력할 글" : "예: Enter, Ctrl+C, Tab" });
+                    fields.Controls.Add(new Label { AutoSize = true, Text = kind == "글자 입력" ? "입력할 글" : "예: Enter, Ctrl+C, Tab, Esc" });
                     fields.Controls.Add(value);
+                    if (kind == "키 누르기")
+                    {
+                        escBox = value;
+                        fields.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub,
+                            Text = "이 칸에서 Esc 키를 누르면 'Esc'가 적혀요. 한 번 더 누르면 창이 닫혀요. 실행 중 비상 멈춤은 그대로 키보드 Esc예요." });
+                    }
                     if (kind == "글자 입력")
                     {
                         var book = new PhraseBook(); book.Load();
@@ -5238,8 +6400,33 @@ namespace CheokCheok
                     secRow.Controls.Add(new Label { Text = "최대 기다릴 초", AutoSize = true, Margin = new Padding(3, 7, 3, 0) });
                     secRow.Controls.Add(wordSec);
                     fields.Controls.Add(secRow);
+                    BuildWordArea(fields);
+                    // 9차 · 조건 갈림길: 글자가 보이면 클릭, 안 보이면 누르지 않고 다음 동작(글을 고치면 이름도 따라 바뀌어요)
+                    branchView = new BranchView(delegate { return "글자 ‘" + value.Text.Trim() + "’ 이(가) 보이나요?"; }, delegate { return "그냥 다음 동작"; });
+                    tips.SetToolTip(branchView, "언제: 글자가 안 보일 때 어떻게 되는지 확인할 때. 어떻게: 실행하면 글자가 보일 때와 안 보일 때 어디로 가는지 두 갈래로 보여 줘요. 글자를 못 찾으면 누르지 않고 다음 동작으로 넘어가요.");
+                    fields.Controls.Add(branchView);
+                    value.TextChanged += delegate { branchView.Invalidate(); };
+                    Shown += delegate { branchView.Replay(); };
                     fields.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub,
                         Text = "맨 앞 창에서 글자를 찾아요(UI 이름 → 없으면 Windows 글자 인식, 밖으로 안 보내요). 안 보이거나 두 개 이상이면 누르지 않고 다음 동작으로 넘어가요. 결제·로그인·약관·삭제·보안 창과 글자는 늘 안 눌러요." });
+                    fields.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(350, 0),
+                        Text = "언제: 단추 자리가 바뀌어도 글자를 보고 누르고 싶을 때.\n쓰는 법: [지금 찾아보기]로 읽히는지 → [위치만 보기]로 누를 자리 확인 → [확인]. 실행하면 누를 자리를 빨간 테두리와 점으로 잠깐 보여 줘요." });
+                    var tryWord = new Button { Text = "지금 찾아보기", AutoSize = true };
+                    var lookWord = new Button { Text = "위치만 보기", AutoSize = true };
+                    var wordResult = new Label { AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub, AccessibleName = "찾아보기 결과" };
+                    var readTitle = new Label { AutoSize = true, Visible = false };
+                    var readList = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Width = 350, Height = (int)(Font.GetHeight(DeviceDpi) * 4) + 8, Visible = false, AccessibleName = "읽은 글자" };
+                    tryWord.Click += delegate { TryWord(wordResult, readTitle, readList); KeepOnScreen(); };
+                    lookWord.Click += delegate { LookWord(wordResult); readTitle.Visible = readList.Visible = false; KeepOnScreen(); };
+                    tips.SetToolTip(tryWord, "글자가 읽히는지 볼 때: 지금 화면 전체(또는 고른 영역)를 읽어 찾은 자리와 '읽은 글자' 목록을 보여 줘요. 누르지는 않아요.");
+                    tips.SetToolTip(lookWord, "어디를 누를지 볼 때: 척척 바로 뒤에 있던 창에서 실행할 때와 똑같이 찾아 누를 자리만 보여 줘요. 누르지는 않아요.");
+                    Disposed += delegate { tips.Dispose(); };
+                    var tryRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+                    tryRow.Controls.Add(tryWord); tryRow.Controls.Add(lookWord);
+                    fields.Controls.Add(tryRow);
+                    fields.Controls.Add(wordResult);
+                    fields.Controls.Add(readTitle);
+                    fields.Controls.Add(readList);
                     break;
                 case "그림 보이면 클릭":
                     error = new Label { AutoSize = true, ForeColor = Color.Firebrick };   // 아래에서 한 번 더 만들지 않게 먼저 만들어 둠
@@ -5259,7 +6446,14 @@ namespace CheokCheok
             var timing = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             timing.Controls.Add(new Label { Text = kind == "기다리기" ? "기다릴 시간 (ms)" : "동작 전 대기 (ms)", AutoSize = true, Margin = new Padding(3, 7, 3, 0) });
             timing.Controls.Add(delay);
-            if (original != null || kind == "기다리기") fields.Controls.Add(timing);
+            if (original != null || kind == "기다리기")
+            {
+                fields.Controls.Add(timing);
+                // 9차 · 대기 시간 막대: 같은 값을 막대를 끌어서도 정해요(길이와 초 숫자가 같이 늘어요)
+                waitBar = new WaitBar(delay);
+                tips.SetToolTip(waitBar, "언제: 얼마나 기다릴지 눈으로 보고 정할 때. 어떻게: 막대를 끌면 0.1초 단위로 위 시간 칸이 바뀌어요(0~10초). 더 길게는 시간 칸에 직접 적으세요.");
+                fields.Controls.Add(waitBar);
+            }
 
             if (error == null) error = new Label { AutoSize = true, ForeColor = Color.Firebrick };
             fields.Controls.Add(error);
@@ -5272,6 +6466,22 @@ namespace CheokCheok
             Controls.Add(fields);
             AcceptButton = save;
             CancelButton = cancel;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (escBox != null && (msg.HWnd == escBox.Handle || ActiveControl == escBox))
+                if ((keyData & Keys.KeyCode) == Keys.Escape && !escBox.Text.TrimEnd().EndsWith("Esc", StringComparison.OrdinalIgnoreCase))
+                {
+                    uint mods = 0;
+                    if ((keyData & Keys.Control) != 0) mods |= Native.MOD_CONTROL;
+                    if ((keyData & Keys.Alt) != 0) mods |= Native.MOD_ALT;
+                    if ((keyData & Keys.Shift) != 0) mods |= Native.MOD_SHIFT;
+                    escBox.Text = Hotkeys.Format(mods, Keys.Escape).Replace("Escape", "Esc");
+                    escBox.SelectionStart = escBox.Text.Length;
+                    return true;
+                }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         string TargetText()
@@ -5314,7 +6524,8 @@ namespace CheokCheok
                     if (wd.Length == 0 || wd.Length > 40) { error.Text = "찾을 글자를 1~40자로 적어 주세요."; return false; }
                     string bad = AutoPressSafety.Danger(wd);
                     if (bad != null) { error.Text = "‘" + bad + "’ 낱말은 자동으로 누르지 않아요."; return false; }
-                    Step.Act = "word"; Step.Word = wd; Step.Data = (int)wordSec.Value; Step.Text = null;
+                    if (areaText.Length == 0) { error.Text = "찾을 영역을 '영역 고르기'로 정해 주세요."; return false; }
+                    Step.Act = "word"; Step.Word = wd; Step.Data = (int)wordSec.Value; Step.Text = null; Step.Area = areaText;
                     break;
                 case "그림 보이면 클릭":
                     if (imgName.SelectedItem == null) { error.Text = "찾을 그림을 골라 주세요. '화면에서 새로 찍기'로 버튼 모양을 찍으면 돼요."; return false; }
@@ -5597,8 +6808,10 @@ namespace CheokCheok
             i.u.mi.flags = f;
             SendChecked(new[] { i });
         }
+        internal static Action<uint, int, int> MouseTest;   // 시험용: 진짜 입력 대신 (신호, x, y)만 받아요
         static void SendChecked(INPUT[] inputs)
         {
+            if (MouseTest != null) { foreach (INPUT i in inputs) MouseTest(i.u.mi.flags, i.u.mi.dx, i.u.mi.dy); return; }
             if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length)
                 throw new InvalidOperationException("Windows에서 키보드 또는 마우스 입력을 받지 못했어요.");
         }
@@ -5966,7 +7179,7 @@ namespace CheokCheok
         }
         Action motionChanged;
         internal bool Pulsing { get { return pulse != null && pulse.Enabled; } }   // 점검용
-        static bool PulseAllowed()
+        internal static bool PulseAllowed()
         {
             int clientAnimation = 0, menuAnimation = 0;
             return SystemParametersInfo(0x1042, 0, ref clientAnimation, 0) && clientAnimation != 0 &&
@@ -5997,8 +7210,171 @@ namespace CheokCheok
             BackColor = back;
             if (!playback) StopButton.ForeColor = back;
         }
+        internal void Detail(string line) { if (!IsDisposed && text.Text != line) text.Text = line; }
+        // 효과 O: 반복 재생 막대 오른쪽 위 "남은 횟수 N 번"(숫자만 위로 밀리며 바뀜). 이름 줄은 그만큼 줄여요
+        CountSlide countSlide;
+        internal CountSlide CountView { get { return countSlide; } }
+        public void Count(int remaining)
+        {
+            if (IsDisposed || !playback) return;
+            if (InvokeRequired) { try { BeginInvoke((Action)delegate { Count(remaining); }); } catch (InvalidOperationException) { } return; }
+            if (countSlide == null)
+            {
+                countSlide = new CountSlide(remaining) { Location = new Point(Width - 14 - 118, 4) };
+                status.SetBounds(status.Left, status.Top, status.Width - 124, status.Height);
+                Controls.Add(countSlide);
+                return;
+            }
+            countSlide.Set(remaining);
+        }
+        // 효과 M: 끝까지 잘 끝난 재생 막대 → "재생 끝" 글자 + 깃발 자리(왼쪽)를 만들어요. 멈춤 단추는 숨겨요
+        internal void ShowDone(string state, string detail, Control flag)
+        {
+            Say(state, detail, BackColor);
+            if (pulse != null) pulse.Stop();
+            if (StopButton != null && !StopButton.IsDisposed) StopButton.Visible = false;
+            if (countSlide != null) countSlide.Visible = false;   // 효과 O: 끝나면 남은 횟수는 숨김
+            int shift = 40;
+            status.SetBounds(status.Left + shift, status.Top, Math.Max(40, status.Width - shift), status.Height);
+            text.SetBounds(text.Left + shift, text.Top, Math.Max(40, text.Width - shift), text.Height);
+            flag.Location = new Point(8, Math.Max(0, (Height - flag.Height) / 2));
+            Controls.Add(flag); flag.BringToFront();
+            Opacity = 0.98;
+        }
     }
 
+
+    // 12/16 녹화 중 표시(디자인 시안): 작은 어두운 알약 — 깜빡이는 빨간 점 · 지난 시간 · 잡은 동작 수 · [■ 녹화 끝]
+    // 모든 화면 모드에서 같은 어두운 색이에요(작업 화면 위에 뜨는 표시라 화면 모드를 따르지 않아요)
+    internal sealed class RecordingBar : MacroBar
+    {
+        static readonly Color Pill = Color.FromArgb(0x21, 0x25, 0x2c), Rim = Color.FromArgb(0x3a, 0x41, 0x4c), Raised = Color.FromArgb(0x28, 0x2d, 0x35),
+            Words = Color.FromArgb(0xea, 0xee, 0xf3), Dim = Color.FromArgb(0xa3, 0xad, 0xb9);
+        internal static readonly Color Red = Color.FromArgb(0xe5, 0x53, 0x4b);
+        readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 500 };
+        readonly DateTime started = DateTime.Now;
+        readonly Func<int> count;
+        readonly Font bold = Theme.Bold(10.5f), plain = Theme.Font(10f);
+        readonly ToolTip tips = new ToolTip();
+        readonly int unit, dotX, nameX, timeX, lineX, countX;
+        bool faded; Button hoverButton;
+        // 효과 R: 일시정지 — 멈춘 동안은 시간이 안 늘고, 두 줄 표시가 가운데로 모여요
+        readonly Action<bool> onPause; readonly Button pauseButton;
+        bool paused; DateTime pausedAt; TimeSpan pausedTotal; float gather = 1f;
+        internal bool Paused { get { return paused; } }
+        internal float Gather { get { return gather; } }
+        internal Button PauseButton { get { return pauseButton; } }
+
+        internal string TimeText { get { TimeSpan t = (paused ? pausedAt : DateTime.Now) - started - pausedTotal; return t.TotalHours >= 1 ? (int)t.TotalHours + t.ToString("\\:mm\\:ss") : t.ToString("mm\\:ss"); } }
+        internal string CountText { get { return "동작 " + count() + "개"; } }
+        internal Point DotCenter { get { return new Point(Left + dotX + unit / 2, Top + Height / 2); } }   // 빨간 점 가운데(효과 A: 링이 날아와 앉는 자리)
+
+        internal RecordingBar(Func<int> stepCount) : this(stepCount, null) { }
+        internal RecordingBar(Func<int> stepCount, Action<bool> onPause) : base(Pill)
+        {
+            count = stepCount; this.onPause = onPause;
+            Controls.Clear(); StopButton.Dispose();
+            float k; using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+            unit = (int)Math.Round(10 * k);
+            Func<string, Font, int> wide = delegate(string text, Font font) { return TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding).Width; };
+            dotX = unit * 16 / 10;
+            nameX = dotX + unit * 2;
+            timeX = nameX + Math.Max(wide("녹화 중", bold), wide("일시정지", bold)) + unit * 8 / 10;
+            lineX = timeX + wide("00:00", plain) + unit * 12 / 10;
+            countX = lineX + unit * 11 / 10;
+            int pauseX = countX + wide("동작 999개", plain) + unit;
+            int pauseW = unit * 36 / 10;   // 알약이 작게 남도록 글자 없이 그림(‖ ⇄ ▶)만 · 글자는 마우스를 올리면 뜨는 설명과 왼쪽 '일시정지' 표시로
+            int buttonX = pauseX + pauseW + unit * 6 / 10;
+            int height = unit * 4, buttonHeight = unit * 3;
+            var button = new Button { Text = "녹화 끝", AccessibleName = "녹화 끝", TabStop = false, FlatStyle = FlatStyle.Flat, BackColor = Pill, ForeColor = Words, Font = bold, Cursor = Cursors.Hand,
+                Bounds = new Rectangle(buttonX, (height - buttonHeight) / 2, wide("녹화 끝", bold) + unit * 42 / 10, buttonHeight) };
+            button.FlatAppearance.BorderSize = 0;
+            button.Paint += PaintButton;
+            button.MouseEnter += delegate { hoverButton = button; button.Invalidate(); };
+            button.MouseLeave += delegate { hoverButton = null; button.Invalidate(); };
+            tips.SetToolTip(button, "녹화를 끝내요. 이 단추를 누른 것은 동작 목록에 안 들어가요.");
+            StopButton = button;
+            Controls.Add(button);
+            pauseButton = new Button { Text = "일시정지", AccessibleName = "녹화 일시정지", TabStop = false, FlatStyle = FlatStyle.Flat, BackColor = Pill, ForeColor = Words, Font = bold, Cursor = Cursors.Hand,
+                Bounds = new Rectangle(pauseX, (height - buttonHeight) / 2, pauseW, buttonHeight) };
+            pauseButton.FlatAppearance.BorderSize = 0;
+            pauseButton.Paint += PaintButton;
+            pauseButton.MouseEnter += delegate { hoverButton = pauseButton; pauseButton.Invalidate(); };
+            pauseButton.MouseLeave += delegate { hoverButton = null; pauseButton.Invalidate(); };
+            pauseButton.Click += delegate { TogglePause(); };
+            tips.SetToolTip(pauseButton, "녹화를 잠깐 멈춰요. 멈춘 동안 한 마우스·키보드 동작은 기록하지 않고, 다시 누르면 이어서 녹화해요. 이 단추를 누른 것은 동작 목록에 안 들어가요.");
+            Controls.Add(pauseButton);
+            Size = new Size(button.Right + (height - buttonHeight) / 2, height);
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + unit);
+            using (var path = Round(new Rectangle(0, 0, Width, Height))) Region = new Region(path);
+            DoubleBuffered = true;
+            // 설정 › 움직임이나 Windows 애니메이션이 꺼져 있으면 점이 깜빡이지 않아요(시간·개수는 계속 늘어요)
+            tick.Tick += delegate { faded = !faded && !paused && PulseAllowed(); Invalidate(); };
+            tick.Start();
+        }
+
+        // 일시정지 ⇄ 재개 (단추·점검용). 멈춘 시간은 경과 시간에서 빠져요
+        internal void TogglePause()
+        {
+            paused = !paused;
+            if (paused) pausedAt = DateTime.Now; else pausedTotal += DateTime.Now - pausedAt;
+            pauseButton.Text = paused ? "녹화 재개" : "일시정지";
+            tips.SetToolTip(pauseButton, paused ? "녹화를 이어서 해요(녹화 재개). 멈춘 시간은 동작 사이 기다림에 안 들어가요. 이 단추를 누른 것은 동작 목록에 안 들어가요."
+                : "녹화를 잠깐 멈춰요(일시정지). 멈춘 동안 한 마우스·키보드 동작은 기록하지 않아요. 이 단추를 누른 것은 동작 목록에 안 들어가요.");
+            if (onPause != null) onPause(paused);
+            if (paused) { gather = 0f; Anim.Run(this, "pause", PauseFx.Ms, t => { gather = t; Invalidate(); }); }   // 끄면 바로 1(두 줄이 모인 모습)
+            else gather = 1f;
+            Invalidate(); pauseButton.Invalidate();
+        }
+
+        static System.Drawing.Drawing2D.GraphicsPath Round(Rectangle r)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            int d = r.Height;
+            path.AddArc(r.Left, r.Top, d, d, 90, 180);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 180);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Pill);
+            using (var path = Round(new Rectangle(0, 0, Width - 1, Height - 1))) using (var pen = new Pen(Rim)) g.DrawPath(pen, path);
+            if (paused) PauseFx.Draw(g, new RectangleF(dotX, (Height - unit * 12 / 10f) / 2f, unit, unit * 12 / 10f), gather, Words);
+            else using (var b = new SolidBrush(Color.FromArgb(faded ? 110 : 255, Red))) g.FillEllipse(b, dotX, (Height - unit) / 2, unit, unit);
+            const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine;
+            TextRenderer.DrawText(g, paused ? "일시정지" : "녹화 중", bold, new Rectangle(nameX, 0, timeX - nameX, Height), Words, flags);
+            TextRenderer.DrawText(g, TimeText, plain, new Rectangle(timeX, 0, lineX - timeX, Height), Words, flags);
+            using (var pen = new Pen(Rim)) g.DrawLine(pen, lineX, unit, lineX, Height - unit);
+            TextRenderer.DrawText(g, CountText, plain, new Rectangle(countX, 0, StopButton.Left - countX, Height), Dim, flags);
+        }
+
+        void PaintButton(object sender, PaintEventArgs e)
+        {
+            var button = (Button)sender;
+            Graphics g = e.Graphics;
+            g.Clear(Pill);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var path = Round(new Rectangle(0, 0, button.Width - 1, button.Height - 1)))
+            using (var b = new SolidBrush(hoverButton == button ? Rim : Raised)) using (var pen = new Pen(Rim)) { g.FillPath(b, path); g.DrawPath(pen, path); }
+            if (button == pauseButton)
+            {   // 글자(Text)는 단추 이름·설명용 · 그림만 그려요
+                RectangleF icon = new RectangleF((button.Width - unit * 9 / 10f) / 2f, (button.Height - unit * 9 / 10f) / 2f, unit * 9 / 10f, unit * 9 / 10f);
+                using (var b = new SolidBrush(Words))
+                    if (paused) g.FillPolygon(b, new[] { new PointF(icon.Left, icon.Top), new PointF(icon.Right, icon.Top + icon.Height / 2), new PointF(icon.Left, icon.Bottom) });   // 다시 시작 ▶
+                    else { g.FillRectangle(b, icon.Left, icon.Top, icon.Width * 0.36f, icon.Height); g.FillRectangle(b, icon.Right - icon.Width * 0.36f, icon.Top, icon.Width * 0.36f, icon.Height); }
+            }
+            else using (var b = new SolidBrush(Red)) g.FillRectangle(b, unit * 13 / 10, (button.Height - unit * 9 / 10) / 2, unit * 9 / 10, unit * 9 / 10);
+            if (button != pauseButton) TextRenderer.DrawText(g, button.Text, bold, new Rectangle(unit * 29 / 10, 0, button.Width - unit * 29 / 10, button.Height), Words,
+                TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.SingleLine);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) { tick.Dispose(); tips.Dispose(); bold.Dispose(); plain.Dispose(); } base.Dispose(disposing); }
+    }
 
     internal static class MacroRunLog
     {
@@ -6056,7 +7432,8 @@ namespace CheokCheok
             StartPosition = FormStartPosition.Manual; ClientSize = new Size(470, 268); Font = Theme.Font(10f);
             Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
             Location = new Point(area.Right - Width - 20, area.Top + 22);
-            var heading = new Label { Text = name + " · 3초 뒤 실행 · Esc 취소", Dock = DockStyle.Top,
+            Func<int, string> headText = delegate(int left) { return name + " · " + (left > 0 ? left + "초 뒤 실행" : "곧 실행") + " · Esc 취소"; };
+            var heading = new Label { Text = headText(3), Dock = DockStyle.Top,
                 Height = 46, BackColor = Theme.Header, ForeColor = Color.White, Padding = new Padding(12, 12, 0, 0),
                 Font = Theme.Bold(10f), AutoEllipsis = true };
             var list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
@@ -6068,7 +7445,20 @@ namespace CheokCheok
                 button.Click += delegate { stop(); };
                 Controls.Add(button);
             }
+            // 8차 · 3초 막대: 1초마다 한 칸씩 줄고 안내 글의 남은 초도 같이 바뀌어요(끄면 칸이 바로 줄어요)
+            var countBar = new CountBar(3) { Dock = DockStyle.Bottom };
+            Controls.Add(countBar);
             Controls.Add(heading);
+            int secondsLeft = 3;
+            var second = new System.Windows.Forms.Timer { Interval = 1000 };
+            second.Tick += delegate
+            {
+                if (secondsLeft > 0) secondsLeft--;
+                heading.Text = headText(secondsLeft); countBar.SetLeft(secondsLeft);
+                if (secondsLeft <= 0) second.Stop();
+            };
+            Shown += delegate { second.Start(); };
+            Disposed += delegate { second.Dispose(); };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -6092,7 +7482,7 @@ namespace CheokCheok
         [DllImport("user32.dll")] static extern bool PostThreadMessage(uint id, int msg, IntPtr w, IntPtr l);
         public static int IdleMs { get { int v = unchecked(Environment.TickCount - lastTick); return v < 0 ? int.MaxValue : v; } }
         public static bool Running { get { return th != null && kh != IntPtr.Zero && mh != IntPtr.Zero; } }
-        static int refs;                       // 몇 곳이 켰는지 셈(마지막 하나가 끌 때만 끔)
+        static int refs;                       // 여러 기능이 같이 써서 몇 곳이 켰는지 셈(마지막 하나가 끌 때만 끔)
         public static void Start()
         {
             refs++;
@@ -6147,9 +7537,26 @@ namespace CheokCheok
         Hook.Proc kProc, mProc;
         MacroBar bar;
         Action<List<MacroStep>> onRecorded;
-        volatile bool stop;
+        int pauseCarry;                       // 효과 R: 멈추기 직전까지 기다린 시간(ms) — 재개 뒤 첫 동작의 기다림에 더해요
+        volatile bool stop, recPaused;        // recPaused: 효과 R 녹화 일시정지(멈춘 동안은 동작을 기록하지 않아요)
+        volatile int doneSteps, doneRounds;   // 효과 M: 끝까지 잘 끝났을 때만 동작 수(>0)와 바퀴 수
+        // 8차 효과: 끝난 뒤 보여 줄 결과(성공·건너뜀·실패 동작 수) · 직접 멈춘 곳 · 막대 아래에 결과를 보여 줄 재생인지
+        volatile int resOk, resSkip, resFail, lastStepNo;
+        volatile bool userStopped, resShow;
+        internal int ResultOk { get { return resOk; } }
+        internal int ResultSkip { get { return resSkip; } }
+        internal int ResultFail { get { return resFail; } }
+        internal int LastStepNo { get { return lastStepNo; } }
+        internal bool UserStopped { get { return userStopped; } }
         Thread player;
         MacroPreviewForm preview;
+        // 몇 분 뒤 실행·남은 시간 창(MacroPlan.cs)이 읽어요
+        public Action Resting;   // 반복 사이를 3초 넘게 쉬기 시작할 때(화면 스레드)
+        long restUntil;          // 쉬기가 끝나는 시각(Ticks) · 0 = 쉬는 중 아님
+        internal int RestRemainMs { get { long t = Interlocked.Read(ref restUntil); return !Playing || t == 0 ? 0 : (int)Math.Max(0, (t - DateTime.Now.Ticks) / 10000); } }
+        internal bool StopAsked { get { return stop; } }
+        internal void ShowRest(string line) { if (bar != null && !bar.IsDisposed) bar.Detail(line); }
+        internal MacroBar PlayBar { get { return bar; } }   // 점검용(효과 O 남은 횟수)
         readonly object stepLock = new object();
         AutoResetEvent nextStep;
         public volatile Macro ActiveMacro;
@@ -6157,6 +7564,7 @@ namespace CheokCheok
         ClickDots.LiveCounter live;        // 점 번호 = 녹화 끝난 뒤 목록 번호
 
         // ───── 녹화 ─────
+        internal Point? RecordingDot { get { var b = bar as RecordingBar; return b == null || b.IsDisposed ? (Point?)null : b.DotCenter; } }   // 효과 A: 링이 점이 되어 날아갈 곳
         public void StartRecording(Action<List<MacroStep>> done)
         {
             if (Recording || Playing) return;
@@ -6167,7 +7575,7 @@ namespace CheokCheok
             IntPtr mod = Hook.GetModuleHandle(null);
             kHook = Hook.SetWindowsHookEx(Hook.WH_KEYBOARD_LL, kProc, mod, 0);
             mHook = Hook.SetWindowsHookEx(Hook.WH_MOUSE_LL, mProc, mod, 0);
-            Recording = true;
+            Recording = true; recPaused = false;
             live = new ClickDots.LiveCounter();
             ClickDots.CloseAll();   // '클릭 위치 보기'가 떠 있으면 닫음
             if (ClickDots.Enabled)
@@ -6180,11 +7588,46 @@ namespace CheokCheok
                 recordingEdges = RecordingEdge.Create().ToList();
                 foreach (var edge in recordingEdges) edge.Show();
             }
-            bar = new MacroBar(Color.FromArgb(200, 50, 40));
-            bar.Say("● 녹화 중", "키보드와 마우스 동작 기록 중", bar.BackColor);
-            bar.StopButton.Text = "녹화 끝"; Ui.Tidy(bar.StopButton);
+            bar = new RecordingBar(delegate { return rec.Count; }, SetRecPaused);
             bar.StopButton.Click += delegate { StopRecording(true); };
             bar.Show();
+        }
+
+        // 효과 R: 일시정지 단추. 멈추는 순간 [일시정지] 단추를 누른 동작은 목록에서 빼고, 다시 시작하면 멈춘 시간은 동작 사이 기다림에 넣지 않아요
+        internal bool RecPaused { get { return recPaused; } }
+        void SetRecPaused(bool pause)
+        {
+            if (!Recording || recPaused == pause) return;
+            if (pause)
+            {
+                // 1) [일시정지] 단추를 누른 클릭을 목록에서 빼요(사이에 키가 끼어도 · 빼는 클릭의 기다림은 아래 carry 로 넘겨요)
+                Rectangle br = bar != null ? bar.Bounds : Rectangle.Empty;
+                int carry = 0, scanned = 0;
+                for (int i = rec.Count - 1; i >= 0 && scanned < 8; i--)
+                {
+                    MacroStep s = rec[i];
+                    if (s.IsKey) { scanned++; continue; }
+                    if (!(s.Act == "ldown" || s.Act == "lup") || !br.Contains(s.X, s.Y)) break;
+                    carry += s.Wait; rec.RemoveAt(i); scanned++;
+                    if (s.Act == "ldown") break;
+                }
+                pauseCarry = carry;
+                // 2) 멈추는 순간 누르고 있던 키·마우스는 뗀 것으로 적어 둬요(멈춘 동안의 뗌은 기록되지 않아서, 안 적으면 재생 때 계속 눌려 있어요)
+                var downs = new Dictionary<int, MacroStep>();
+                bool l = false, r = false, m = false; Point at = Point.Empty;
+                foreach (MacroStep s in rec)
+                {
+                    if (s.IsKey) { if (s.Up) downs.Remove(s.Vk); else downs[s.Vk] = s; continue; }
+                    at = new Point(s.X, s.Y);
+                    switch (s.Act) { case "ldown": l = true; break; case "lup": l = false; break; case "rdown": r = true; break; case "rup": r = false; break; case "mdown": m = true; break; case "mup": m = false; break; }
+                }
+                foreach (var d in downs.Values) rec.Add(new MacroStep { IsKey = true, Vk = d.Vk, Scan = d.Scan, Flags = d.Flags, Up = true });
+                if (l) rec.Add(new MacroStep { X = at.X, Y = at.Y, Act = "lup" });
+                if (r) rec.Add(new MacroStep { X = at.X, Y = at.Y, Act = "rup" });
+                if (m) rec.Add(new MacroStep { X = at.X, Y = at.Y, Act = "mup" });
+            }
+            else lastTick = Environment.TickCount - pauseCarry;   // 멈추기 전에 기다린 시간은 살리고, 멈춘 시간만 빼요
+            recPaused = pause;
         }
 
         public void StopRecording(bool fromBar)
@@ -6201,6 +7644,7 @@ namespace CheokCheok
             if (mHook != IntPtr.Zero) Hook.UnhookWindowsHookEx(mHook);
             kHook = mHook = IntPtr.Zero;
             Rectangle barRect = bar != null ? bar.Bounds : Rectangle.Empty;
+            if (recPaused) fromBar = false;   // 효과 R: 일시정지 중엔 [녹화 끝] 클릭이 기록되지 않았어요(진짜 마지막 클릭을 지우지 않게)
             if (bar != null) { bar.Close(); bar = null; }
             // 끝낼 때 누른 단축키·'녹화 끝' 버튼 누른 동작은 빼기
             while (rec.Count > 0)
@@ -6239,7 +7683,7 @@ namespace CheokCheok
 
         IntPtr KeyProc(int code, IntPtr w, IntPtr l)
         {
-            if (code >= 0 && Recording)
+            if (code >= 0 && Recording && !recPaused)
             {
                 Hook.KBD k = (Hook.KBD)Marshal.PtrToStructure(l, typeof(Hook.KBD));
                 if ((k.flags & Hook.LLKHF_INJECTED) == 0)
@@ -6260,7 +7704,7 @@ namespace CheokCheok
 
         IntPtr MouseProc(int code, IntPtr w, IntPtr l)
         {
-            if (code >= 0 && Recording && w.ToInt32() != 0x200)
+            if (code >= 0 && Recording && !recPaused && w.ToInt32() != 0x200)
             {
                 Hook.MS m = (Hook.MS)Marshal.PtrToStructure(l, typeof(Hook.MS));
                 if ((m.flags & Hook.LLMHF_INJECTED) == 0)
@@ -6283,7 +7727,7 @@ namespace CheokCheok
                             MacroBar b = bar;
                             // 그리기는 훅이 끝난 뒤(훅을 오래 붙잡지 않게) · '녹화 끝' 막대 위 클릭은 점 안 찍음(끝낼 때 목록에서 빠짐)
                             if (b == null || !b.Bounds.Contains(p))
-                                try { o.BeginInvoke((Action)delegate { if (!o.IsDisposed) o.AddPress(p, num, act, time); }); } catch { }
+                                try { o.BeginInvoke((Action)delegate { if (!o.IsDisposed) { o.AddPress(p, num, act, time); ClickMarkFx.Play(p, num, MultiMon.ScaleAt(p)); } }); } catch { }
                         }
                     }
                 }
@@ -6331,54 +7775,38 @@ namespace CheokCheok
                     { Toast.Show("저장 문장 " + Slots.Name(slot) + " 자리가 비어 있어서 매크로를 시작하지 않았어요. (" + (i + 1) + "번째 동작)\n'자주 쓰는 문장'에서 그 자리를 채우거나 동작을 고쳐 주세요."); return; }
                 }
             }
-            // 12/7 ⑪ 목록 연결: 시작 전에 파일을 읽고 {열이름}이 맞는지 확인해요(원본 파일은 읽기만 · 아무것도 누르기 전에 멈춤)
-            MacroTable table = null;
-            List<int> usedCols = null;
-            string[] tplText = null, tplWord = null;
-            int listStart = 1, listNext = 1, listSlot = m.Slot;
-            var skippedRows = new List<string>();
-            var saveClock = Stopwatch.StartNew();
-            if (m.HasList)
+            // 12/13 예전에 표를 연결했던 매크로: {열이름}이 글자 그대로 입력되지 않게 아무것도 누르기 전에 멈춤
+            if (m.OldList.Length > 0 && m.Steps.Any(s => Macro.HasBlank(s.Phrase >= 0 ? phrases.Items[s.Phrase] : s.Text) || s.Act == "word" && Macro.HasBlank(s.Word)))
+            { Toast.Show("이 매크로는 예전 '목록(표)'의 {열이름} 글자를 써요. 그 기능이 없어져서 시작하지 않았어요.\n'매크로 편집'에서 {…} 글자를 지우거나 고쳐 주세요."); return; }
+            // 12/9 '시간 동안'·'시각까지': 시각이 이미 지났으면 아무것도 누르기 전에 안내하고 끝
+            DateTime? endAt = null;
+            if (!stepMode && !automatic)
             {
-                string listError;
-                table = MacroTable.Read(m.ListFile, m.ListSheet, m.ListHeader, out listError);
-                if (table == null) { Toast.Show("목록 파일을 읽지 못해서 매크로를 시작하지 않았어요.\n" + listError); return; }
-                tplText = new string[m.Steps.Count]; tplWord = new string[m.Steps.Count];
-                var texts = new List<string>();
-                for (int i = 0; i < m.Steps.Count; i++)
-                {
-                    MacroStep s = m.Steps[i];
-                    string t = s.Phrase >= 0 ? phrases.Items[s.Phrase] : s.Text;
-                    if (t != null) { tplText[i] = t; texts.Add(t); }
-                    if (s.Act == "word" && s.Word != null) { tplWord[i] = s.Word; texts.Add(s.Word); }
-                }
-                var unknown = new List<string>();
-                foreach (string t in texts) foreach (string u in table.UnknownNames(t)) if (!unknown.Contains(u)) unknown.Add(u);
-                if (unknown.Count > 0)
-                {
-                    Toast.Show("글자 입력에 쓴 {" + string.Join("}, {", unknown.ToArray()) + "} 이(가) 목록 파일에 없어서 시작하지 않았어요.\n열 이름을 확인하거나 글자를 고쳐 주세요.");
-                    return;
-                }
-                usedCols = table.UsedColumns(texts);
-                listStart = listSlot >= 0 ? MacroListProgress.Next(listSlot) : 1;
-                if (listStart > table.Rows.Count) listStart = 1;
-                listNext = listStart;
+                string timeWhy;
+                if (!MacroTimeLimit.End(m, DateTime.Now, out endAt, out timeWhy)) { Toast.Show(timeWhy); return; }
             }
-            stop = false; Playing = true; ActiveMacro = m;
+            int forSeconds = m.Mode == MacroRepeatMode.Duration ? Math.Max(1, m.RepeatSeconds) : 0;
+            stop = false; Interlocked.Exchange(ref restUntil, 0); Playing = true; ActiveMacro = m;
+            FindFx.Attach(ui);   // 효과 C(글자 찾기 빛·밑줄)가 화면 스레드로 그릴 수 있게
             ClickDots.CloseAll();   // '클릭 위치 보기' 점이 그림 찾기·클릭에 끼지 않게
             Color runningColor = Theme.Header;   // 흰 글자를 얹는 진한 막대(어두운 모드에서 Ink는 밝아져 글자가 안 보였음)
             string stopKey = Hotkeys.Show(Hotkeys.ById("macro_stop"));
             if (onStarted != null) { try { onStarted(); } catch { } }   // 여기부터는 실제로 시작해요
             string nextKey = Hotkeys.Show(next);
-            string hint = stepMode ? nextKey + " 다음 단계 · Esc 멈춤" : "Esc 또는 " + stopKey + "로 멈춰요";
+            bool controlSeparate = m.ControlSeparate;
+            string hint = (stepMode ? nextKey + " 다음 단계 · Esc 멈춤" : "Esc 또는 " + stopKey + "로 멈춰요") + (controlSeparate ? " · 통제 분리" : "");
             var steps = m.Steps.Select(step => step.Copy()).ToList();
             foreach (MacroStep s in steps) if (s.Phrase >= 0) s.Text = phrases.Items[s.Phrase];
+            MacroGuide guide = MacroGuide.On ? new MacroGuide(name) : null;   // 그림 설명서(켜 둔 때만) · 매크로 동작은 그대로
             bool showPreview = Store.GetBool("매크로미리보기", false);
             if (showPreview)
             {
                 preview = new MacroPreviewForm(name, steps, automatic ? (Action)Stop : null);
                 preview.Show();
             }
+            FlagFx.CloseLingering();   // 효과 M: 앞 재생의 "재생 끝" 막대가 남아 있으면 바로 걷음
+            doneSteps = 0; doneRounds = 0;
+            resOk = resSkip = resFail = lastStepNo = 0; userStopped = false; resShow = !automatic && !stepMode;   // 8차 효과 M8-5·M8-6
             bar = new MacroBar(runningColor, true, automatic);
             if (automatic) bar.StopButton.Click += delegate { Stop(); };
             MacroBar badge = bar;
@@ -6387,7 +7815,7 @@ namespace CheokCheok
             double speed;
             if (!double.TryParse(m.Speed, NumberStyles.Float, CultureInfo.InvariantCulture, out speed)) speed = 1;
             int repeat = stepMode || automatic ? 1 : m.PlaybackCount(press != null), gap = m.Gap;
-            if (table != null && hold == null && !stepMode && !automatic) repeat = table.Rows.Count - listStart + 1;   // 목록은 남은 줄 수만큼
+            if (repeat > 1) badge.Count(repeat);   // 효과 O: 반복 횟수를 정한 매크로는 막대에 남은 횟수
             int speedFloor = MacroSpeed.Floor;
             int minPause = ReadPause("매크로최소쉼", 300), maxPause = ReadPause("매크로최대쉼", 800);
             bool randomPause = Store.GetBool("매크로무작위쉼", false);
@@ -6395,8 +7823,12 @@ namespace CheokCheok
             lock (stepLock) nextStep = advance;
             DateTime started = DateTime.Now;
             bool humanFirst = hold == null && !stepMode && Store.GetBool("매크로사람우선", true);   // 누르고 있는 동안 도는 매크로·한 단계씩은 사용자 손이 원래 닿아 있어서 뺌
+            bool watchHuman = humanFirst || controlSeparate;
             int humanWait = Math.Max(500, ReadPause("매크로사람우선대기", 1500));
             Func<bool> cancelled = delegate { return stop || (hold != null && hold.Released) || (automatic && Native.GetForegroundWindow() != automaticTarget); };
+            MacroControlSession control = controlSeparate ? new MacroControlSession(m, name, automaticTarget, badge, ui, cancelled) : null;
+            PlayFx.Begin(ui, steps.Count);   // 효과 B(재생 물결): 누를 자리 미리 보기 · 물결 · 몇 번째인지 점
+            MacroNeonFx.Begin(ui, name);     // 연출 4(매크로 테두리 네온 + 클릭 물결 · 기본 꺼짐)
 
             player = new Thread(delegate()
             {
@@ -6404,6 +7836,7 @@ namespace CheokCheok
                 var mouseHeld = new Dictionary<string, MacroStep>();
                 long completed = 0;
                 string status = "완료";
+                string missNote = null;   // 12/9 못 찾아 건너뛴 첫 동작 — 끝날 때 한 번 까닭을 알려요
                 bool bannerOn = false;   // 🤖 12/1 '봇 조작 중' 테두리·띠를 켰나(진짜 입력을 하는 동안만)
                 try
                 {
@@ -6418,51 +7851,27 @@ namespace CheokCheok
                         });
                     }
                     if (Store.GetBool("매크로정밀타이머", true)) fineTimer = timeBeginPeriod(1) == 0;
-                    if (humanFirst) { ui.Invoke((Action)delegate { HumanInput.Start(); }); Thread.Sleep(400); }   // 시작 단축키 떼는 손은 빼려고 잠깐 뒤부터
+                    if (watchHuman) { ui.Invoke((Action)delegate { HumanInput.Start(); }); Thread.Sleep(400); }   // 시작 단축키 떼는 손은 빼려고 잠깐 뒤부터
                     int minGap = ReadPause("매크로최소간격", 0);
                     if (hold == null && !stepMode) WaitForModifiers(cancelled);
                     bannerOn = hold == null && !stepMode;   // 누르고 있는 동안 도는·한 단계씩 매크로는 사용자 손이 원래 닿아 있어서 표시 안 함(위 humanFirst 와 같은 이유)
                     if (bannerOn) BotBannerKit.BotControl.Begin("척척 매크로", name, 60);
                     var random = randomPause ? new Random() : null;
                     Stopwatch progress = Stopwatch.StartNew();
-                    while (!cancelled() && (repeat == 0 || completed < repeat))
+                    if (endAt != null && forSeconds > 0) endAt = DateTime.Now.AddSeconds(forSeconds);   // 길이는 실제로 돌기 시작한 때부터
+                    Func<bool> timeUp = delegate { return endAt != null && DateTime.Now >= endAt.Value; };
+                    while (!cancelled() && (repeat == 0 || completed < repeat) && !(completed > 0 && timeUp()))
                     {
-                        string rowTag = "";
-                        if (table != null)
-                        {
-                            // 12/7 ⑪ 이번 줄: 빈 줄·잘못된 값은 정한 대로(건너뛰기/멈추기) · 괜찮으면 {열이름}을 이 줄 값으로 바꿔 둠
-                            int rowIndex = listStart - 1 + (int)completed, shownRow = rowIndex + 1;
-                            if (rowIndex >= table.Rows.Count)   // 고침1: 누르고 있는 동안·토글·계속(무한) 모드에서도 목록 끝에 닿으면 깔끔히 끝냄
-                            {
-                                listNext = table.Rows.Count + 1;
-                                try { ui.BeginInvoke((Action)delegate { Toast.Show("목록 끝까지 했어요. (" + table.Rows.Count + "줄)"); }); } catch { }
-                                break;
-                            }
-                            string problem = table.IsEmptyRow(rowIndex) ? "빈 줄" : table.BadValue(rowIndex, usedCols);
-                            if (problem != null)
-                            {
-                                skippedRows.Add(shownRow + "번째 줄(" + problem + ")");
-                                Store.Log("매크로 '" + name + "' 목록 " + shownRow + "번째 줄: " + problem);
-                                if (m.ListEmpty == 1) { status = "멈춤: 목록 " + shownRow + "번째 줄이 " + problem; listNext = shownRow; return; }
-                                completed++;
-                                listNext = listStart + (int)completed;
-                                continue;
-                            }
-                            for (int k = 0; k < steps.Count; k++)
-                            {
-                                if (tplText[k] != null) steps[k].Text = table.Apply(tplText[k], rowIndex, shownRow);
-                                if (tplWord[k] != null) steps[k].Word = table.Apply(tplWord[k], rowIndex, shownRow);
-                            }
-                            rowTag = "줄 " + shownRow + "/" + table.Rows.Count + " · ";
-                        }
                         for (int i = 0; i < steps.Count; i++)
                         {
                             if (cancelled()) return;
                             MacroStep step = steps[i];
+                            if (step.Off) { resSkip++; continue; }   // 9차 · 꺼 둔 단계는 건너뛰어요('건너뜀'으로 세요)
                             int times = step.CanRepeat ? Math.Max(1, step.Repeat) : 1;   // 12/7 ② 이 동작을 연달아 몇 번
                             for (int rep = 0; rep < times; rep++)
                             {
                             if (cancelled()) return;
+                            lastStepNo = i + 1; bool stepSkipped = false;   // 8차 효과: 멈췄을 때 '몇 번째 동작'인지 · 건너뛴 동작 세기
                             // 12/7 ⑫ 빠르기: 대기시간에만 배율(빠르게는 하한 · '기다리기'는 느리게 할 때만 늘림) · 그림·글자 찾는 한도 시간은 안 곱함
                             int wait = step.Act == "wait" && (stepMode || speed <= 0 || speed >= 1) ? step.Wait : stepMode ? 0 :
                                 speed <= 0 ? (step.IsKey || step.IsChord || step.Text != null ? 0 : 15) : MacroSpeed.Scale(step.Wait, step.Act == "wait", speed, speedFloor);
@@ -6470,9 +7879,13 @@ namespace CheokCheok
                             if (minGap > 0 && !stepMode && step.Act != "wait" && !(completed == 0 && i == 0)) wait = Math.Max(wait, minGap);
                             if (stepMode || (completed == 0 && i == 0 && rep == 0) || wait >= 80 || progress.ElapsedMilliseconds >= 80)
                             {
-                                badge.Say(name + " · " + rowTag + (i + 1) + " / " + steps.Count + (times > 1 ? " (" + (rep + 1) + "/" + times + "번)" : ""), stepMode ? hint + " · " + step.Describe() : hint, runningColor);
+                                badge.Say(name + " · " + (i + 1) + " / " + steps.Count + (times > 1 ? " (" + (rep + 1) + "/" + times + "번)" : ""), stepMode ? hint + " · " + step.Describe() : hint, runningColor);
                                 progress.Restart();
                             }
+                            // 효과 B: 몇 번째 동작인지 · 다음에 누를 자리 미리 보기(그림·글자를 찾는 동안엔 모두 걷음)
+                            Point? spotAt = PlayFx.Spot(step);
+                            if (step.Act == "img" || step.Act == "word") { PlayFx.Pause(); MacroNeonFx.Pause(); }
+                            else { PlayFx.Step(i); MacroNeonFx.Resume(); if (spotAt != null && !(step.IsClick && step.AtCursor) && (stepMode || wait >= 100)) PlayFx.Preview(spotAt.Value, Cursor.Position); }
                             if (stepMode && rep == 0)
                             {
                                 advance.WaitOne();
@@ -6487,13 +7900,15 @@ namespace CheokCheok
                             if (bannerOn && wait >= 5000) BotBannerKit.BotControl.End();   // 5초 넘게 쉬는 동안엔 조작이 아니라서 표시 끔(다시 입력할 때 켬)
                             SleepUntilStop(wait, cancelled);
                             if (cancelled()) return;
-                            if (humanFirst && HumanInput.IdleMs < humanWait)   // 🙋 사용자가 마우스·키보드를 쓰는 중 → 손 뗄 때까지 기다림
+                            if (humanFirst && !controlSeparate && HumanInput.IdleMs < humanWait)   // 🙋 사용자가 마우스·키보드를 쓰는 중 → 손 뗄 때까지 기다림
                             {
+                                PlayFx.HidePreview();
                                 badge.Say(name + " · 잠깐 멈춤", "직접 쓰시는 중이라 기다려요 · 손 떼고 " + (humanWait / 1000.0).ToString("0.#") + "초 뒤 이어서", Color.FromArgb(120, 110, 40));
                                 while (!cancelled() && HumanInput.IdleMs < humanWait) Thread.Sleep(50);
                                 if (cancelled()) return;
                                 if (bannerOn) BotBannerKit.BotControl.Begin("척척 매크로", name, 60);   // 손 뗀 걸 확인했으니 다시 표시
-                                badge.Say(name + " · " + rowTag + (i + 1) + " / " + steps.Count, hint, runningColor);
+                                badge.Say(name + " · " + (i + 1) + " / " + steps.Count, hint, runningColor);
+                                if (spotAt != null && !(step.IsClick && step.AtCursor)) PlayFx.Preview(spotAt.Value, Cursor.Position);
                             }
                             if (bannerOn) { if (!BotBannerKit.BotControl.IsOn) BotBannerKit.BotControl.Begin("척척 매크로", name, 60); else BotBannerKit.BotControl.Tick(); }
                             if (appKey.Length > 0 && (step.IsClick || step.Act == "img" || step.Act == "ldown" || step.Act == "rdown" || step.Act == "mdown") && !AppHasWindow(appKey))
@@ -6502,38 +7917,52 @@ namespace CheokCheok
                                 try { ui.BeginInvoke((Action)delegate { Toast.Show("'" + appLabel + "' 창이 사라져서 매크로를 멈췄어요. (" + (i + 1) + "번째 동작)"); }); } catch { }
                                 return;
                             }
-                            if (step.Text != null) Sender.Text(step.Text, cancelled);
+                            if (guide != null && completed == 0 && rep == 0) guide.Add(i, step);   // 누르기 직전 화면 한 장(첫 바퀴만)
+                            if (control != null && step.Act != "word" && step.Act != "img" && step.Act != "wait")
+                            {
+                                if (!control.ExecuteStep(step, held, mouseHeld, ref status)) return;
+                            }
+                            else if (step.Text != null) Sender.Text(step.Text, cancelled);
                             else if (step.IsKey) { Sender.Key(step); if (step.Up) held.Remove(step.Vk); else held.Add(step.Vk); }
                             else if (step.IsChord) Sender.Chord(step);
-                            else if (step.IsClick) Sender.Click(step);
+                            else if (step.IsClick) { Point? hit = PlayFx.Spot(step); if (hit != null) { PlayFx.Ripple(hit.Value); MacroNeonFx.ClickRipple(hit.Value); } Sender.Click(step); }
                             else if (step.Act == "word")
                             {
                                 // 12/6 '글자 보이면 클릭': 맨 앞 창에서 찾아 배경 누르기 → 안 되면 그 자리 왼쪽 클릭 · 못 찾으면 건너뛰고 이어감
-                                string said = AutoPress.MacroWord(step.Word, step.Data, cancelled, delegate(Point at)
+                                // 12/16 (596) 누르기 전에 누를 자리를 잠깐 표시(마우스 통과 · 1.5초)
+                                string word = step.Word;
+                                string said = AutoPress.MacroWordRun(word, step.Data, cancelled, delegate(Point at)
                                 {
                                     if (cancelled()) return false;
+                                    if (control != null) return control.ClickPoint(at, ref status);
+                                    MacroNeonFx.ClickRipple(at);
                                     Sender.Click(new MacroStep { Act = "lclick", X = at.X, Y = at.Y });
                                     return true;
-                                });
-                                if (cancelled()) return;
+                                }, step.Area, delegate(Rectangle r) { try { ui.BeginInvoke((Action)delegate { if (!FindFx.Found(r, word)) AutoPressSpot.Press(r, word); }); } catch { } }, false);
+                                if (cancelled() || (control != null && control.Aborted)) return;
                                 if (!said.StartsWith("✅"))
                                 {
-                                    badge.Say(name + " · " + rowTag + (i + 1) + " / " + steps.Count, said, Color.FromArgb(120, 110, 40));
-                                    Store.Log("매크로 '" + name + "' 글자 단계: " + said);
+                                    stepSkipped = true;
+                                    badge.Say(name + " · " + (i + 1) + " / " + steps.Count, said.Split('\n')[0], Color.FromArgb(120, 110, 40));
+                                    Store.Log("매크로 '" + name + "' 글자 단계: " + said.Replace("\n", " "));
+                                    if (said.StartsWith("⏱") && missNote == null) missNote = (i + 1) + "번째 동작: " + said;
                                 }
                             }
                             else if (step.Act == "img")
                             {
                                 // 12/7 ③ '그림 보이면 클릭': 등록한 작은 그림을 정한 범위에서 찾아 그 자리를 클릭 · 못 찾으면 건너뛰거나(기본) 멈춤 · 멈춤 키에 바로 반응
                                 bool missed;
+                                if (AutoPressSpot.Marks.Count > 0) { try { ui.BeginInvoke((Action)AutoPressSpot.Clear); } catch { } Thread.Sleep(60); }   // 누를 자리 표시가 그림 찾기에 안 비치게
                                 string said = ImageFind.Run(step, cancelled,
-                                    delegate { return !humanFirst || HumanInput.IdleMs >= humanWait; },
-                                    delegate(Point at) { Sender.Click(new MacroStep { Act = "lclick", X = at.X, Y = at.Y }); }, out missed);
-                                if (cancelled()) return;
+                                    delegate { return !humanFirst || controlSeparate || HumanInput.IdleMs >= humanWait; },
+                                    delegate(Point at) { if (control != null) { control.ClickPoint(at, ref status); return; } MacroNeonFx.ClickRipple(at); Sender.Click(new MacroStep { Act = "lclick", X = at.X, Y = at.Y }); }, out missed);
+                                if (cancelled() || (control != null && control.Aborted)) return;
                                 if (!said.StartsWith("✅"))
                                 {
-                                    badge.Say(name + " · " + rowTag + (i + 1) + " / " + steps.Count, said, Color.FromArgb(120, 110, 40));
-                                    Store.Log("매크로 '" + name + "' 그림 단계: " + said);
+                                    stepSkipped = missed && step.Miss != 1;
+                                    badge.Say(name + " · " + (i + 1) + " / " + steps.Count, said.Split('\n')[0], Color.FromArgb(120, 110, 40));
+                                    Store.Log("매크로 '" + name + "' 그림 단계: " + said.Replace("\n", " "));
+                                    if (missed && step.Miss != 1 && missNote == null) missNote = (i + 1) + "번째 동작: " + said;
                                 }
                                 if (missed && step.Miss == 1)
                                 {
@@ -6545,24 +7974,30 @@ namespace CheokCheok
                             }
                             else if (step.Act != "wait")
                             {
+                                if (step.Act == "ldown" || step.Act == "rdown" || step.Act == "mdown") { PlayFx.Ripple(new Point(step.X, step.Y)); MacroNeonFx.ClickRipple(new Point(step.X, step.Y)); }
                                 Sender.Mouse(step);
                                 if (step.Act == "ldown" || step.Act == "rdown" || step.Act == "mdown") mouseHeld[step.Act.Substring(0, 1)] = step;
                                 if (step.Act == "lup" || step.Act == "rup" || step.Act == "mup") mouseHeld.Remove(step.Act.Substring(0, 1));
                             }
                             if (cancelled()) return;
+                            if (stepSkipped) resSkip++; else resOk++;   // 8차 효과 M8-6: 잘 한 것 · 건너뛴 것
                             }   // 반복 횟수(rep)
                         }
                         completed++;
-                        if (table != null)
-                        {
-                            listNext = listStart + (int)completed;
-                            if (listSlot >= 0 && (saveClock.ElapsedMilliseconds > 1500 || completed >= repeat)) { SaveListProgress(listSlot, listNext, table.Rows.Count); saveClock.Restart(); }
-                        }
+                        if (repeat > 1 && completed < repeat) { int left = repeat - (int)completed; try { ui.BeginInvoke((Action)delegate { badge.Count(left); }); } catch (InvalidOperationException) { } }   // 효과 O(화면 스레드에서만 숫자를 바꿔요)
                         if (repeat == 0 || completed < repeat)
                         {
                             int pause = randomPause ? ChoosePause(random, minPause, maxPause) : gap;
                             if (bannerOn && pause >= 5000) BotBannerKit.BotControl.End();
-                            SleepUntilStop(pause, cancelled);
+                            if (pause >= 3000)
+                            {
+                                DateTime until = DateTime.Now.AddMilliseconds(pause);
+                                if (endAt != null && endAt.Value < until) until = endAt.Value;
+                                Interlocked.Exchange(ref restUntil, until.Ticks);
+                                if (Resting != null) try { ui.BeginInvoke(Resting); } catch (InvalidOperationException) { }
+                            }
+                            SleepUntilStop(pause, delegate { return cancelled() || timeUp(); });
+                            Interlocked.Exchange(ref restUntil, 0);
                         }
                     }
                 }
@@ -6571,30 +8006,35 @@ namespace CheokCheok
                 {
                     try
                     {
-                        foreach (int vk in held) Sender.Key(new MacroStep { IsKey = true, Vk = vk, Up = true });
-                        foreach (var item in mouseHeld)
+                        if (control != null) control.ReleaseHeld(held, mouseHeld);
+                        else
                         {
-                            Point point = Cursor.Position;
-                            Sender.Mouse(new MacroStep { X = point.X, Y = point.Y, Act = item.Key + "up" });
+                            foreach (int vk in held) Sender.Key(new MacroStep { IsKey = true, Vk = vk, Up = true });
+                            foreach (var item in mouseHeld)
+                            {
+                                Point point = Cursor.Position;
+                                Sender.Mouse(new MacroStep { X = point.X, Y = point.Y, Act = item.Key + "up" });
+                            }
                         }
                     }
                     catch (Exception e) { status = "실패: " + e.Message; Store.Log("매크로 입력 정리 " + e); }
-                    if (bannerOn) BotBannerKit.BotControl.End();   // 🤖 끝·멈춤·실패 어느 쪽이든 표시 끔
-                    if (fineTimer) { timeEndPeriod(1); fineTimer = false; }
-                    if (humanFirst) try { ui.BeginInvoke((Action)delegate { HumanInput.Stop(); }); } catch { }
-                    if (status == "완료" && cancelled() && (repeat == 0 || completed < repeat)) status = "중지";
-                    if (table != null)
+                    if (guide != null && guide.Count > 0)   // 그림 설명서 저장(끝·멈춤 어느 쪽이든 찍은 데까지)
                     {
-                        // 12/7 ⑪ 다음에 이어할 줄 저장(끝까지 했으면 처음부터) · 건너뛴 줄 알림
-                        if (listSlot >= 0) try { SaveListProgress(listSlot, listNext, table.Rows.Count); } catch { }
-                        status += " · 목록 " + Math.Min(listNext - 1, table.Rows.Count) + "/" + table.Rows.Count + "줄까지" + (skippedRows.Count > 0 ? " · 건너뜀 " + skippedRows.Count : "");
-                        if (skippedRows.Count > 0)
-                        {
-                            string skipText = "목록에서 건너뛴 줄: " + string.Join(", ", skippedRows.Take(5).ToArray()) + (skippedRows.Count > 5 ? " 외 " + (skippedRows.Count - 5) + "개" : "");
-                            try { ui.BeginInvoke((Action)delegate { Toast.Show(skipText); }); } catch { }
-                        }
+                        string saved = guide.Save(MacroGuide.Folder());
+                        try { ui.BeginInvoke((Action)delegate { Toast.Show(saved != null ? "그림 설명서를 저장했어요 (" + guide.Count + "장).\n" + saved : "그림 설명서를 저장하지 못했어요."); }); } catch { }
                     }
+                    if (bannerOn) BotBannerKit.BotControl.End();   // 🤖 끝·멈춤·실패 어느 쪽이든 표시 끔
+                    PlayFx.End();   // 효과 B 걷기
+                    MacroNeonFx.End();   // 연출 4 걷기
+                    if (missNote != null) { string told = missNote; try { ui.BeginInvoke((Action)delegate { Toast.Show(told); }); } catch { } }
+                    if (fineTimer) { timeEndPeriod(1); fineTimer = false; }
+                    if (watchHuman) try { ui.BeginInvoke((Action)delegate { HumanInput.Stop(); }); } catch { }
+                    if (status == "완료" && cancelled() && (repeat == 0 || completed < repeat)) status = "중지";
+                    userStopped = status == "중지" && stop;                                   // 8차 효과 M8-5: 직접 멈춘 것(Esc·멈춤 단축키)
+                    if (status.StartsWith("멈춤") || status.StartsWith("실패")) resFail = 1;   // 8차 효과 M8-6: 중간에 멈추거나 실패한 동작 1개
+                    if (resFail == 1 && !automatic) FailShake.Raise("매크로를 못 끝냈어요" + (lastStepNo > 0 ? " · " + lastStepNo + "번째 단계에서 멈춤" : ""));   // 12/19 실패 도리도리(직접 시작한 매크로만)
                     MacroRunLog.Append(started, name, completed, status);
+                    doneRounds = (int)completed; doneSteps = status == "완료" && !automatic && completed > 0 && steps.Count > 0 ? steps.Count : 0;   // 효과 M
                     lock (stepLock)
                     {
                         nextStep = null;
@@ -6605,11 +8045,6 @@ namespace CheokCheok
             });
             player.IsBackground = true;
             player.Start();
-        }
-
-        internal static void SaveListProgress(int slot, int next, int rowCount)
-        {
-            MacroListProgress.Save(slot, next > rowCount ? 1 : next);   // 끝까지 했으면 다음엔 처음부터
         }
 
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
@@ -6696,7 +8131,20 @@ namespace CheokCheok
         void Finished()
         {
             ClosePreview();
-            if (bar != null) { bar.Close(); bar = null; }
+            if (bar != null)
+            {
+                MacroBar done = bar; bar = null;
+                Rectangle barBounds = Rectangle.Empty;
+                try { if (!done.IsDisposed) barBounds = done.Bounds; } catch { }
+                if (doneSteps > 0 && !done.IsDisposed) FlagFx.Finish(done, doneSteps, doneRounds);   // 효과 M: 잘 끝났을 때만 "재생 끝" 깃발
+                else done.Close();
+                // 8차 효과: 직접 멈췄으면 멈춤 표시(M8-5) · 끝났으면 성공·건너뜀·실패 막대(M8-6) — 둘 다 마우스를 막지 않고 곧 사라져요
+                if (resShow && !barBounds.IsEmpty)
+                {
+                    if (userStopped) StopMarkFx.Play(barBounds, lastStepNo);
+                    else ResultBarsFx.Play(barBounds, resOk, resSkip, resFail);
+                }
+            }
             ActiveMacro = null;
             Playing = false;
             Sounds.Play("소리.매크로끝", "끄기");
@@ -6729,6 +8177,7 @@ namespace CheokCheok
             Label step2 = new Label { Text = "② 이렇게 바뀌어요", Font = Theme.Bold(11f), ForeColor = Theme.Ink, Bounds = new Rectangle(18, 118, 460, 24) };
             preview = new Label { Font = Theme.Bold(12f), ForeColor = Theme.AccentText, Bounds = new Rectangle(18, 144, 464, 50), BackColor = Theme.Panel, Padding = new Padding(8, 6, 8, 6) };
             hangul = new Label { ForeColor = Theme.Sub, Font = Theme.Font(9f), Bounds = new Rectangle(18, 196, 464, 18) };
+            new ToolTip().SetToolTip(preview, "금액을 한글로 적을 때 써요. 숫자를 넣으면 '일백·일천·일원'처럼 '일'을 붙여 바꿔 줘요. (설정 › 날짜·금액·계산 › 금액 한글에서 끌 수 있어요)");
             Button paste = Ui.MainButton("③ 글 쓰던 곳에 넣기 (Enter)", new Rectangle(18, 224, 240, 42));
             Button copy = Ui.SubButton("복사만 하기", new Rectangle(264, 224, 128, 42));
             Button close = Ui.SubButton("닫기 (Esc)", new Rectangle(398, 224, 114, 42));
@@ -6750,7 +8199,7 @@ namespace CheokCheok
         string Result()
         {
             long n;
-            return Money.TryParse(box.Text, out n) ? Money.Make(n) : null;
+            return Money.TryParse(box.Text, out n) ? Money.MakeForInput(n) : null;
         }
 
         void Update2()
@@ -6759,7 +8208,7 @@ namespace CheokCheok
             preview.Text = r ?? "(숫자를 넣으면 여기에 바로 보여요)";
             preview.ForeColor = r != null ? Theme.AccentText : Theme.Sub;
             long n;
-            hangul.Text = Money.TryParse(box.Text, out n) ? "읽는 법: " + Money.Hangul(n, false) + " 원" : "";
+            hangul.Text = Money.TryParse(box.Text, out n) ? "읽는 법: " + Money.Hangul(n, Money.AutoIl) + " 원" : "";
         }
 
         void Finish(bool paste)
@@ -6803,9 +8252,9 @@ namespace CheokCheok
         {
             if (key.StartsWith("단축키.", StringComparison.Ordinal)) return Hotkeys.ById(key.Substring(4)) != null;
             if (key.StartsWith("기능.", StringComparison.Ordinal)) return FeatureSwitch.Items.Any(item => key == "기능." + item.Id);
-            return new[] { "클립보드되돌리기","문장입력상태맞춤","녹화빨간테두리","매크로클릭번호","매크로미리보기","매크로단계실행","매크로무작위쉼",
-                "매크로최소쉼","매크로최대쉼","캡처뒤편집","꺼짐방지.화면","캡처파일형식","캡처파일저장","캡처미리보기","캡처십자선","형광펜색","형광펜굵기","형광펜진하기",
-                "날짜모양","날짜시각모양","금액모양","금액일붙이기","숫자단위사용","날짜계산사용","공문내역서틀사용","등록공휴일제외",
+            return new[] { "클립보드되돌리기","문장입력상태맞춤","녹화빨간테두리","녹화클릭합치기","매크로클릭번호","매크로미리보기","매크로단계실행","매크로무작위쉼",
+                "매크로최소쉼","매크로최대쉼","캡처뒤편집","캡처.모자이크단추","캡처.지연단추","꺼짐방지.화면","캡처파일형식","캡처파일저장","캡처미리보기","캡처십자선","형광펜색","형광펜굵기","형광펜진하기",
+                "날짜모양","날짜시각모양","금액모양","금액일붙이기","금액넣기일자동","숫자단위사용","날짜계산사용","공문내역서틀사용","등록공휴일제외",
                 "알림소리","소리.알림","다시알림분","윈도우키안내","창불투명도","일일사용기록" }.Contains(key);
         }
         internal static void ImportSettings(string file)
@@ -6836,10 +8285,12 @@ namespace CheokCheok
         const string AllMarker = "CHEOK-ALL-1", FileTag = "@@파일 ", SettingsTag = "@@설정";
         internal static readonly string[] AllFiles = { "문장.txt", "문장그룹.txt", "실행목록.txt", "알리미.txt" };
 
-        internal static void ExportAll(string file)
+        // srcDir 가 있으면 지금 폴더 대신 그 폴더(예전 척척의 data)를 읽어요 — 읽기만 해요(12/17 지난 설정 불러오기)
+        internal static void ExportAll(string file, string srcDir = null)
         {
+            Func<string, string[]> read = srcDir == null ? (Func<string, string[]>)Store.ReadLines : (n => OldSettingsFiles.Lines(srcDir, n));
             var lines = new List<string> { AllMarker, SettingsTag };
-            lines.AddRange(Store.ReadLines("settings.txt").Where(line =>
+            lines.AddRange(read("settings.txt").Where(line =>
             {
                 int separator = line.IndexOf('=');
                 if (separator <= 0) return false;
@@ -6847,15 +8298,21 @@ namespace CheokCheok
                 return key != "알림소리" && key != "소리.알림" && Allowed(key) && Portable(line.Substring(separator + 1));
             }));
             string sound = Store.Get("소리.알림", "별표");
+            if (srcDir != null)
+            {
+                var old = read("settings.txt").Where(l => l.IndexOf('=') > 0).ToDictionary(l => l.Substring(0, l.IndexOf('=')), l => l.Substring(l.IndexOf('=') + 1), StringComparer.Ordinal);
+                string v;
+                sound = old.TryGetValue("소리.알림", out v) ? v : (old.TryGetValue("알림소리", out v) && v != "1" ? "끄기" : "별표");
+            }
             if (!Sounds.Names.Contains(sound)) sound = "끄기";
             // 같은 파일을 읽는 이전 버전은 켜짐 체크로 무음을 적용해요.
             lines.Add("소리.알림=" + sound);
             lines.Add("알림소리=" + (sound == "끄기" ? "0" : "1"));
             foreach (string name in AllFiles)
             {
-                if (!File.Exists(Path.Combine(Store.Dir, name))) continue;
+                if (!File.Exists(Path.Combine(srcDir ?? Store.Dir, name))) continue;
                 lines.Add(FileTag + name);
-                lines.AddRange(Store.ReadLines(name).Where(l => !l.StartsWith("@@", StringComparison.Ordinal)));
+                lines.AddRange(read(name).Where(l => !l.StartsWith("@@", StringComparison.Ordinal)));
             }
             File.WriteAllLines(file, lines, new UTF8Encoding(true));
         }
@@ -6900,7 +8357,9 @@ namespace CheokCheok
             {
                 Macro m = book.Items[i];
                 lines.Add(String.Join("\t", "M", i.ToString(), Store.Escape(m.Name), m.Repeat.ToString(), m.Speed,
-                    m.Gap.ToString(), Store.Escape(m.Hotkey), m.MouseButton.ToString(), ((int)m.Mode).ToString(), Store.Escape(m.AppName)));
+                    m.Gap.ToString(), Store.Escape(m.Hotkey), m.MouseButton.ToString(), ((int)m.Mode).ToString(), Store.Escape(m.AppName))
+                    + (m.Mode == MacroRepeatMode.Duration || m.Mode == MacroRepeatMode.Until || m.ControlSeparate ? "\t" + m.RepeatSeconds + "\t" + m.UntilMinute : "")
+                    + MacroControl.ExportSuffix(m));
                 foreach (MacroStep step in m.Steps) lines.Add("S\t" + step.Save());
             }
             File.WriteAllLines(file, lines, new UTF8Encoding(true));
@@ -6915,13 +8374,18 @@ namespace CheokCheok
                 if (line.StartsWith("M\t"))
                 {
                     string[] p = line.Split('\t');
-                    int slot, repeat, gap, mouse, mode;
-                    if (p.Length != 10 || !Int32.TryParse(p[1], out slot) || slot < 0 || slot >= 10 || !used.Add(slot)
+                    int slot, repeat, gap, mouse, mode, seconds = 600, until = 18 * 60;
+                    bool separate = false;
+                    if ((p.Length != 10 && p.Length != 12 && p.Length != 13) || (p.Length >= 12 && (!Int32.TryParse(p[10], out seconds) || seconds < 1 || seconds > 360000
+                            || !Int32.TryParse(p[11], out until) || until < 0 || until >= 1440))
+                        || (p.Length == 13 && p[12] != "0" && p[12] != "1")
+                        || !Int32.TryParse(p[1], out slot) || slot < 0 || slot >= 10 || !used.Add(slot)
                         || !Int32.TryParse(p[3], out repeat) || repeat < 0 || repeat > 100000 || !new[] {"0","0.5","1","2","4","8"}.Contains(p[4])
                         || !Int32.TryParse(p[5], out gap) || gap < 0 || !Int32.TryParse(p[7], out mouse) || mouse < 0 || mouse > 2
-                        || !Int32.TryParse(p[8], out mode) || mode < 0 || mode > 3) throw new FormatException("매크로 자리 정보를 확인해 주세요.");
+                        || !Int32.TryParse(p[8], out mode) || mode < 0 || mode > 5) throw new FormatException("매크로 자리 정보를 확인해 주세요.");
+                    separate = p.Length == 13 && p[12] == "1";
                     current = new Macro { Name = Store.Unescape(p[2]), Repeat = repeat, Speed = p[4], Gap = gap, Hotkey = Store.Unescape(p[6]),
-                        MouseButton = mouse, Mode = (MacroRepeatMode)mode, AppName = Store.Unescape(p[9]) };
+                        MouseButton = mouse, Mode = (MacroRepeatMode)mode, AppName = Store.Unescape(p[9]), RepeatSeconds = seconds, UntilMinute = until, ControlSeparate = separate };
                     book.Items[slot] = current;
                 }
                 else if (line.StartsWith("S\t") && current != null)
@@ -7157,18 +8621,22 @@ namespace CheokCheok
         internal static readonly Item[] Items = {
             new Item("phrases","문장 넣기·검색"), new Item("memo","빠른 메모"), new Item("text","글 정리·줄 번호"),
             new Item("run","빠른 실행"), new Item("screen","캡처"), new Item("highlight","형광펜"),
-            new Item("windows","창 도구"), new Item("format","날짜·금액·계산"), new Item("alarms","알리미"), new Item("macro","매크로")
+            new Item("windows","창 도구"), new Item("format","날짜·금액·계산"), new Item("alarms","알리미"), new Item("macro","매크로"),
+            new Item("ocr","글자 뽑기"), new Item("pin","화면에 고정(압정)"), new Item("wheel","원형 퀵 휠")
         };
         internal static bool On(string id) { return id == null || Store.GetBool("기능." + id, true); }
         internal static string ForKey(string key)
         {
             if (key == "quick_memo") return "memo";
-            if (key == "text_tools") return "text";
+            if (key == "text_tools" || key == "hangul_fix" || key == "symbol_pick" || key == "paste_plain") return "text";
             if (key == "highlight") return "highlight";
+            if (key == "capture_ocr") return "ocr";   // 12/19 대시보드 카드: 글자 뽑기·압정·퀵 휠도 따로 켜고 꺼요
+            if (key == "capture_pin") return "pin";
+            if (key == "quick_wheel") return "wheel";
             if (key == "mouse_coords") return "macro";
             if (key.StartsWith("phrase_")) return "phrases";
             if (key.StartsWith("run_")) return "run";
-            if (key.StartsWith("capture")) return "screen";
+            if (key.StartsWith("capture") || key == "magnifier") return "screen";
             if (key.StartsWith("win_")) return "windows";
             if (key.StartsWith("macro_")) return "macro";
             if (key == "date" || key == "datetime" || key == "date_calc" || key == "money" || key == "unit_convert" || key == "template_fill") return "format";
@@ -7309,9 +8777,9 @@ namespace CheokCheok
             var info = new Label { Text = "지정한 제목의 창이 앞으로 오거나 시간이 되면 한 번 실행해요. 실행 중 멈춤 버튼과 Esc를 쓸 수 있어요.",
                 Dock = DockStyle.Top, Height = 45, Padding = new Padding(8, 5, 5, 0) };
             var save = Ui.MainButton("저장", new Rectangle(0, 0, 80, 38)); save.Dock = DockStyle.Bottom;
-            save.Click += delegate
+            Func<bool> keep = delegate
             {
-                if (!grid.EndEdit()) return;
+                if (!grid.EndEdit()) return false;
                 var rules = new List<MacroCondition>();
                 for (int i = 0; i < 10; i++)
                 {
@@ -7320,12 +8788,23 @@ namespace CheokCheok
                         Value = System.Convert.ToString(row.Cells[3].Value).Trim() };
                     int h, m;
                     if (r.On && (r.Value.Length == 0 || (r.Kind == Time && !AlarmBook.TryTime(r.Value, out h, out m))))
-                    { info.Text = "M" + Slots.Nums[i] + "의 창 제목 또는 시각(HH:mm)을 확인해 주세요."; return; }
+                    { info.Text = "M" + Slots.Nums[i] + "의 창 제목 또는 시각(HH:mm)을 확인해 주세요."; return false; }
                     rules.Add(r);
                 }
-                Save(rules); updated(); form.Close();
+                Save(rules); updated(); return true;
             };
-            form.Controls.Add(grid); form.Controls.Add(save); form.Controls.Add(info);
+            save.Click += delegate { if (keep()) { form.DialogResult = DialogResult.OK; form.Close(); } };
+            Func<string> cells = delegate
+            {
+                grid.EndEdit();
+                return string.Join("\n", grid.Rows.Cast<DataGridViewRow>()
+                    .Select(row => row.Cells[0].Value + "|" + row.Cells[2].Value + "|" + System.Convert.ToString(row.Cells[3].Value).Trim()).ToArray());
+            };
+            string opened = cells();
+            form.Controls.Add(grid);
+            Button cancel = SaveAsk.Footer(form, save);
+            form.Controls.Add(info);
+            SaveAsk.Attach(form, cancel, delegate { return cells() != opened; }, keep);
             return form;
         }
     }
@@ -7417,7 +8896,7 @@ namespace CheokCheok
                 string key = "조건실행." + rule.Slot;
                 var due = NextTime(now,rule.Value,Store.Get(key,""));
                 if (!due.HasValue || due.Value > now) continue;
-                Store.Set(key,Stamp(due.Value));
+                SettingsDraft.Outside(delegate { Store.Set(key,Stamp(due.Value)); });
                 IntPtr target = WindowTools.Target();
                 if (!started && Usable(target)) { started = true; run(rule.Slot,target); }
             }
@@ -7504,6 +8983,29 @@ namespace CheokCheok
             return true;
         }
 
+        // Alt+휠: 투명도를 step % 바꿈(30~100). 100이면 원래 상태로 되돌림. 반환 = 지금 %, 못 바꾸면 -1
+        internal static int Fade(IntPtr target, int step)
+        {
+            uint process, key = 0, flags = 0;
+            byte alpha = 255;
+            if (!IsWindow(target)) return -1;
+            GetWindowThreadProcessId(target, out process);
+            bool layered = (Native.GetWindowLong(target, Native.GWL_EXSTYLE) & Native.WS_EX_LAYERED) != 0;
+            if (layered && !GetLayeredWindowAttributes(target, out key, out alpha, out flags)) return -1;   // 스스로 그리는 창은 건드리지 않음
+            int now = layered && (flags & 2) != 0 ? (int)Math.Round(alpha / 2.55) : 100;
+            int next = Math.Max(30, Math.Min(100, now + step));
+            if (next == now) return now;
+            Layer original = null;
+            bool tracked = layered && previous != null && previous.TryGetValue(target, out original) && original.Process == process;
+            bool on;
+            if (!tracked || next == 100)
+            {
+                if (ToggleTranslucent(target, next, out on)) return next;   // 처음 = 원래 값 기억 · 100 = 원래대로
+                return -1;
+            }
+            return SetLayeredWindowAttributes(target, original.Key, (byte)Math.Round(next * 2.55), original.Flags | 2) ? next : -1;
+        }
+
         internal static Rectangle MoveBounds(Rectangle bounds, Rectangle source, Rectangle destination)
         {
             int width = Math.Min(bounds.Width, destination.Width), height = Math.Min(bounds.Height, destination.Height);
@@ -7531,13 +9033,64 @@ namespace CheokCheok
             }
             finally { if (maximized) ShowWindow(target, 3); }
         }
+
+        // ── 두 창 나란히: 지금 창(왼쪽 절반) + 바로 앞에 쓰던 창(오른쪽 절반) ──
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr handle, int attr, out WindowRect r, int size);
+
+        // 화면 위에서 아래(앞에서 뒤) 순서의 창 목록에서 접힌 창을 빼고 앞의 두 개를 골라요(없으면 null)
+        internal static List<WindowLayouts.Entry> PickPair(IEnumerable<WindowLayouts.Entry> zOrder)
+        {
+            var two = zOrder.Where(e => e.Show != 2 && e.Show != 6 && e.Show != 7).Take(2).ToList();   // 2·6·7 = 작업 표시줄로 접힌 창
+            return two.Count == 2 ? two : null;
+        }
+
+        internal static Rectangle HalfOf(Rectangle area, bool left)
+        {
+            int half = area.Width / 2;
+            return left ? new Rectangle(area.Left, area.Top, half, area.Height) : new Rectangle(area.Left + half, area.Top, area.Width - half, area.Height);
+        }
+
+        // 한 창을 칸(보이는 테두리 기준)에 맞춰요. 창 둘레의 보이지 않는 그림자 폭은 빼서 두 창이 딱 붙게 해요.
+        internal static bool PlaceIn(IntPtr window, Rectangle cell)
+        {
+            if (IsZoomed(window)) ShowWindow(window, 9);
+            WindowRect outer, inner;
+            int dl = 0, dt = 0, dr = 0, db = 0;
+            if (GetWindowRect(window, out outer) && DwmGetWindowAttribute(window, 9, out inner, Marshal.SizeOf(typeof(WindowRect))) == 0)
+            { dl = inner.Left - outer.Left; dt = inner.Top - outer.Top; dr = outer.Right - inner.Right; db = outer.Bottom - inner.Bottom; }
+            return SetWindowPos(window, IntPtr.Zero, cell.Left - dl, cell.Top - dt, cell.Width + dl + dr, cell.Height + dt + db, NoZOrder | NoActivate);
+        }
+
+        internal static bool Arrange(IntPtr current, IntPtr before)
+        {
+            Rectangle area = Screen.FromHandle(current).WorkingArea;
+            bool a = PlaceIn(current, HalfOf(area, true)), b = PlaceIn(before, HalfOf(area, false));
+            return a && b;
+        }
+
+        internal static string SideBySide()
+        {
+            var pair = PickPair(WindowLayouts.Current());
+            if (pair == null) return "나란히 놓을 창이 두 개 필요해요.\n지금 창과 바로 앞에 쓰던 창이 모두 열려 있어야 해요.";
+            return Arrange(pair[0].Handle, pair[1].Handle)
+                ? "지금 창은 왼쪽, 바로 앞에 쓰던 창은 오른쪽에 놓았어요."
+                : "창을 다 옮기지 못했어요. 크기를 바꿀 수 없는 창일 수 있어요.";
+        }
     }
 
     internal static class TextTools
     {
-        internal static readonly string[] Names = { "대문자로", "소문자로", "공백 정리", "줄바꿈 없애기", "1. 2. 3.", "① ② ③", "가. 나. 다." };
+        // 맨 위 = 한영 오타 고치기(오른쪽 보조 글 'dkssud → 안녕')
+        internal const int TypoMode = 0;
+        internal const int ArithmeticMode = 8;
+        internal const string TypoSub = "dkssud → 안녕";
+        internal static readonly string[] Names = { "한영 오타 고치기          " + TypoSub, "대문자로", "소문자로", "공백 정리", "줄바꿈 없애기", "1. 2. 3.", "① ② ③", "가. 나. 다.", "산술식 계산" };
+        // 0번(한영 오타 고치기)은 고칠 오타가 없으면 null · 나머지는 예전 순서 그대로
         internal static string Convert(string text, int mode)
         {
+            if (mode == TypoMode) { string how; return HangulFix.Fix(text, out how); }
+            if (mode == ArithmeticMode) return Arithmetic.Result(text.Trim());
+            mode--;
             string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             switch (mode)
             {
@@ -7593,14 +9146,22 @@ namespace CheokCheok
             var names = Load();
             for (int i = 0; i < names.Length; i++) grid.Rows.Add(Slots.Name(i), names[i] ?? "", book.Items[i]);
             var save = Ui.MainButton("저장", new Rectangle(0, 0, 80, 38)); save.Dock = DockStyle.Bottom;
-            save.Click += delegate
+            Func<bool> keep = delegate
             {
-                if (!grid.EndEdit()) return;
+                if (!grid.EndEdit()) return false;
                 for (int i = 0; i < names.Length; i++) names[i] = System.Convert.ToString(grid.Rows[i].Cells[1].Value).Trim();
-                Save(names); form.Close();
+                Save(names); return true;
             };
+            save.Click += delegate { if (keep()) { form.DialogResult = DialogResult.OK; form.Close(); } };
             form.Controls.Add(grid);
-            form.Controls.Add(save);
+            Button cancel = SaveAsk.Footer(form, save);
+            SaveAsk.Attach(form, cancel, delegate
+            {
+                grid.EndEdit();
+                for (int i = 0; i < names.Length; i++)
+                    if (System.Convert.ToString(grid.Rows[i].Cells[1].Value).Trim() != (names[i] ?? "").Trim()) return true;
+                return false;
+            }, keep);
             form.Controls.Add(new Label { Text = "같은 이름을 적은 문장은 검색 창에서 한 탭에 모여요.", Dock = DockStyle.Top, Height = 34, Padding = new Padding(8, 6, 0, 0) });
             return form;
         }
@@ -7817,7 +9378,7 @@ namespace CheokCheok
             if (!Tracked.Contains(name, StringComparer.OrdinalIgnoreCase)) return;
             try
             {
-                if (Store.GetBool("자동보관", true)) Save(DateTime.Now);
+                if (Store.Saved("자동보관", "1") == "1") Save(DateTime.Now);
             }
             catch (Exception e) { System.Diagnostics.Trace.TraceWarning("자동 보관: " + e.GetType().Name); }
         }
@@ -7846,7 +9407,7 @@ namespace CheokCheok
         {
             lock (Gate)
             {
-                if (!Store.GetBool("자동보관", true)) return;
+                if (Store.Saved("자동보관", "1") != "1") return;
                 string day = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
                 if (Catalog().Any(e => e.Kind == Daily && Path.GetFileName(e.Folder).StartsWith(day, StringComparison.Ordinal))) return;
                 string saved = SaveSnapshot(now, Read(Store.Dir), Daily);
@@ -7901,7 +9462,7 @@ namespace CheokCheok
         static int Limit(string key, int defaultValue, int max)
         {
             int n;
-            return int.TryParse(Store.Get(key, ""), out n) ? Math.Max(1, Math.Min(max, n)) : defaultValue;
+            return int.TryParse(Store.Saved(key, ""), out n) ? Math.Max(1, Math.Min(max, n)) : defaultValue;
         }
 
         const uint DeleteAccess = 0x00010000, OpenExisting = 3, OpenDirectory = 0x02000000;
@@ -8215,7 +9776,7 @@ namespace CheokCheok
                 if (slots.SelectedIndex < 0) return;
                 string old = book.Items[slots.SelectedIndex];
                 current.Text = String.IsNullOrEmpty(old) ? "(비어 있음)" : lines(old);
-                result.Text = "숫자 = A줄 · Shift+숫자 = B줄 · Enter = 저장";
+                result.Text = "숫자 = A줄 · Shift+숫자 = B줄 · Enter = 저장 · ⚠ 암호·카드번호 같은 글은 저장하지 마세요";
             };
             Action save = delegate
             {
@@ -8385,7 +9946,7 @@ namespace CheokCheok
         readonly CheckedListBox items;
         readonly Action<RunItem[]> open;
 
-        internal MorningForm(RunBook book, Action<RunItem[]> open) : base("아침 시작 묶음", 430)
+        internal MorningForm(RunBook book, Action<RunItem[]> open) : base("아침 시작 묶음", 430, "업무를 시작할 때 파일·폴더·주소를 골라 한꺼번에 열어요.", "함께 열 항목")
         {
             this.open = open;
             var previous = new HashSet<string>(Store.Get(Setting, "").Split(','));
@@ -8406,7 +9967,7 @@ namespace CheokCheok
             AddField("선택 경로", path, 52);
             result.Text = items.Items.Count == 0
                 ? "'내 목록 > 빠른 실행'에 열어 둘 파일이나 주소를 먼저 적어 주세요."
-                : "업무를 시작할 때 파일·폴더·주소를 골라 한꺼번에 열어요.";
+                : "열 항목을 체크하고 ‘묶음 열기’를 눌러요.";
             AddAction("선택 저장", 105, delegate { SaveSelection(Selected()); result.Text = "다음에 다시 열면 같은 자리가 선택돼요."; }, false);
             AddAction("묶음 열기", 105, OpenChecked, true);
         }
@@ -8476,12 +10037,16 @@ namespace CheokCheok
             AddField("할 일", name);
             AddField("마감 날짜", date);
             result.Text = "홈에서 오늘 기준으로 마감일까지 며칠 남았는지 보여 줘요.";
-            AddAction("저장", 90, delegate
+            Func<bool> keep = delegate
             {
                 Store.Set(Setting, date.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "|" + name.Text.Replace('\r', ' ').Replace('\n', ' ').Trim());
-                Close();
-            }, true);
-            if (saved) AddAction("표시 해제", 100, delegate { Store.Set(Setting, ""); Close(); }, false);
+                return true;
+            };
+            AddAction("저장", 90, delegate { keep(); DialogResult = DialogResult.OK; Close(); }, true);
+            if (saved) AddAction("표시 해제", 100, delegate { Store.Set(Setting, ""); DialogResult = DialogResult.OK; Close(); }, false);
+            string openedName = name.Text;
+            DateTime openedDate = date.Value.Date;
+            SaveOrCancel(delegate { return name.Text != openedName || date.Value.Date != openedDate; }, keep);
         }
 
         static bool Read(out DateTime due, out string title)
@@ -8507,22 +10072,82 @@ namespace CheokCheok
             if (title.Length == 0) title = "마감";
             return Caption(due, DateTime.Today) + "  ·  " + title + "  ·  " + due.ToString("yyyy. M. d.", CultureInfo.InvariantCulture);
         }
+
+        // 12/16 홈 맨 위 작은 단추용 짧은 글(마감일이 없으면 '마감일 설정' · 있으면 'D-15 · 이름')
+        internal static string Short()
+        {
+            DateTime due;
+            string title;
+            if (!Read(out due, out title)) return "마감일 설정";
+            if (title.Length == 0) title = "마감";
+            if (title.Length > 10) title = title.Substring(0, 10) + "…";
+            return Caption(due, DateTime.Today) + " · " + title;
+        }
     }
 
     internal sealed class TextPickerForm : WorkToolForm
     {
         internal TextPickerForm(string text, Action<string, bool> output) : base("선택한 글 바꾸기", 245)
         {
-            var choice = Choice(TextTools.Names, 0);
+            var choice = Choice(TextTools.Names, 1);
             var sample = new TextBox { ReadOnly = true, Multiline = true, Height = 43 };
             AddField("바꾸는 방법", choice);
             AddField("결과", sample, 48);
-            Action update = delegate { sample.Text = TextTools.Convert(text, choice.SelectedIndex); };
-            choice.SelectedIndexChanged += delegate { update(); };
-            AcceptButton = AddAction("선택 바꾸기", 130, delegate { Submit(sample.Text, true, output); }, true);
-            AddAction("복사", 85, delegate { Submit(sample.Text, false, output); }, false);
-            result.Text = "대소문자, 공백, 줄바꿈, 줄 번호를 바꿔요.";
+            int previous = 1;                       // 되돌리기(Ctrl+Z)용: 바로 앞에 고른 방법
+            bool undoing = false;
+            bool noTypo = false;                    // 한영 오타가 없을 때 '바꿀 오타가 없어요'를 1.5초 보여 줘요
+            const string basic = "대소문자·공백·번호를 바꿔요. 한영 오타 고치기는 영문으로 잘못 친 한글(dkssud → 안녕)과 그 반대를 고쳐요.";
+            var flash = new System.Windows.Forms.Timer { Interval = 1500 };
+            var replace = AddAction("선택 바꾸기", 130, delegate { if (!noTypo) Submit(sample.Text, true, output); }, true);
+            var copy = AddAction("복사", 85, delegate { if (!noTypo) Submit(sample.Text, false, output); }, false);
+            flash.Tick += delegate { flash.Stop(); noTypo = false; result.Text = basic; };
+            Disposed += delegate { flash.Dispose(); };
+            Action update = delegate
+            {
+                string converted = TextTools.Convert(text, choice.SelectedIndex);
+                flash.Stop(); noTypo = false;
+                bool arithmetic = choice.SelectedIndex == TextTools.ArithmeticMode;
+                replace.Enabled = !arithmetic;
+                copy.Enabled = !arithmetic || converted != null;
+                AcceptButton = arithmetic ? copy : replace;
+                if (arithmetic)
+                {
+                    sample.Text = converted ?? "";
+                    result.Text = converted == null ? "계산할 수 없는 식이에요. 예 (12 + 3) × 2" : "계산한 값을 [복사]로 복사해요.";
+                    return;
+                }
+                if (choice.SelectedIndex == TextTools.TypoMode)
+                {
+                    if (converted == null) { noTypo = true; sample.Text = text; result.Text = "바꿀 오타가 없어요"; flash.Start(); return; }
+                    sample.Text = converted;
+                    result.Text = "미리 보기예요. 맞으면 [선택 바꾸기], 틀리면 Ctrl+Z로 되돌려요.";
+                    return;
+                }
+                sample.Text = converted;
+                result.Text = basic;
+            };
+            choice.SelectedIndexChanged += delegate
+            {
+                if (!undoing && choice.SelectedIndex != previous) previousPick = previous;
+                previous = choice.SelectedIndex;
+                update();
+            };
+            Action undo = delegate
+            {
+                if (previousPick < 0 || previousPick == choice.SelectedIndex) return;
+                undoing = true; int back = previousPick; previousPick = -1; choice.SelectedIndex = back; undoing = false;
+            };
+            undoKey = undo;
+            result.Text = basic;
             update();
+        }
+        int previousPick = -1;
+        Action undoKey;
+        // 되돌리기 Ctrl+Z: 한영 오타 고치기 결과가 틀리면 바로 앞에 고른 방법(결과)으로 돌아가요
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.Z) && undoKey != null) { undoKey(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
     }
 
@@ -8555,7 +10180,7 @@ namespace CheokCheok
         }
     }
 
-    // Win+Shift+S 를 척척 캡처로 (11/29 사용자 · 설정 > 화면 도구 '캡처' · 기본 꺼짐)
+    // Win+Shift+S 를 척척 캡처로 (설정 > 화면 도구 '캡처' · 기본 꺼짐)
     // 키보드 감시로 Win+Shift+S 를 가로채 Windows 캡처 도구 대신 척척 캡처를 열어요. 척척을 끄면 원래대로 Windows 캡처가 떠요.
     internal sealed class SnipKeyOverride : IDisposable
     {
@@ -8565,12 +10190,45 @@ namespace CheokCheok
         readonly Action fire;
         IntPtr hook;
         bool swallowUp;
+        // 12/8: 감시는 전용 스레드에서. 화면 스레드가 잠깐 바빠도(키 뗄 때까지 기다리기 등) Windows가 감시를 몰래 끊지 않게.
+        // 그래도 끊길 수 있어(절전·화면 잠금 뒤 등) 1분마다 새로 걸어요.
+        readonly Thread worker;
+        Control pump;
 
         internal SnipKeyOverride(Action fire)
         {
             this.fire = fire;
             proc = OnKey;
-            hook = Hook.SetWindowsHookEx(Hook.WH_KEYBOARD_LL, proc, Hook.GetModuleHandle(null), 0);
+            using (ManualResetEvent ready = new ManualResetEvent(false))
+            {
+                worker = new Thread(delegate()
+                {
+                    using (Control own = new Control())
+                    using (System.Windows.Forms.Timer again = new System.Windows.Forms.Timer { Interval = 60000 })
+                    {
+                        IntPtr made = own.Handle;
+                        pump = own;
+                        Install();
+                        again.Tick += delegate { Install(); };
+                        again.Start();
+                        ready.Set();
+                        Application.Run();
+                        if (hook != IntPtr.Zero) Hook.UnhookWindowsHookEx(hook);
+                        hook = IntPtr.Zero;
+                    }
+                }) { IsBackground = true, Name = "snipkey", Priority = ThreadPriority.AboveNormal };
+                worker.SetApartmentState(ApartmentState.STA);
+                worker.Start();
+                ready.WaitOne(3000);
+            }
+        }
+
+        void Install()
+        {
+            IntPtr fresh = Hook.SetWindowsHookEx(Hook.WH_KEYBOARD_LL, proc, Hook.GetModuleHandle(null), 0);
+            if (fresh == IntPtr.Zero) return;
+            if (hook != IntPtr.Zero) Hook.UnhookWindowsHookEx(hook);
+            hook = fresh;
         }
 
         static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
@@ -8599,12 +10257,316 @@ namespace CheokCheok
 
         public void Dispose()
         {
-            if (hook != IntPtr.Zero) Hook.UnhookWindowsHookEx(hook);
-            hook = IntPtr.Zero;
+            if (!worker.IsAlive || pump == null) return;
+            try { pump.BeginInvoke((Action)Application.ExitThread); } catch (InvalidOperationException) { }
+            worker.Join(1000);
         }
     }
 
-    // 🎬 움직임 녹화(11/30 사용자 요청): 고른 곳을 찍어 GIF로 저장하고, 파일을 복사해 Ctrl+V로 붙일 수 있게
+    // 12/16 Win+N 을 눌렀을 때 (설정 > 알리미): 척척이 받기(기본 · '알리미' 칸) / 윈도우 알림 창 그대로 / 무시.
+    // 받는 방식은 위 SnipKeyOverride 와 같아요: 전용 스레드의 키보드 감시 · 1분마다 새로 걸기 · 척척을 끝내면 원래대로
+    internal sealed class NotifyKeyOverride : IDisposable
+    {
+        internal const string Key = "알림.WinN", Title = "Win + N 을 눌렀을 때";
+        internal const string Mine = "척척", AsWindows = "윈도우", Ignore = "무시";   // 저장되는 값
+        internal static string Mode { get { string v = Store.Get(Key, Mine); return v == AsWindows || v == Ignore ? v : Mine; } }
+        // 키를 가로챌 때: 무시는 언제나 · 척척이 받기는 '알리미' 기능이 켜져 있을 때만
+        internal static bool Active { get { return Mode == Ignore || Mode == Mine && FeatureSwitch.On("alarms"); } }
+
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        readonly Hook.Proc proc;
+        readonly Action fire;
+        IntPtr hook;
+        bool swallowUp;
+        readonly Thread worker;
+        Control pump;
+
+        internal NotifyKeyOverride(Action fire)
+        {
+            this.fire = fire;
+            proc = OnKey;
+            using (ManualResetEvent ready = new ManualResetEvent(false))
+            {
+                worker = new Thread(delegate()
+                {
+                    using (Control own = new Control())
+                    using (System.Windows.Forms.Timer again = new System.Windows.Forms.Timer { Interval = 60000 })
+                    {
+                        IntPtr made = own.Handle;
+                        pump = own;
+                        Install();
+                        again.Tick += delegate { Install(); };
+                        again.Start();
+                        ready.Set();
+                        Application.Run();
+                        if (hook != IntPtr.Zero) Hook.UnhookWindowsHookEx(hook);
+                        hook = IntPtr.Zero;
+                    }
+                }) { IsBackground = true, Name = "notifykey", Priority = ThreadPriority.AboveNormal };
+                worker.SetApartmentState(ApartmentState.STA);
+                worker.Start();
+                ready.WaitOne(3000);
+            }
+        }
+
+        void Install()
+        {
+            IntPtr fresh = Hook.SetWindowsHookEx(Hook.WH_KEYBOARD_LL, proc, Hook.GetModuleHandle(null), 0);
+            if (fresh == IntPtr.Zero) return;
+            if (hook != IntPtr.Zero) Hook.UnhookWindowsHookEx(hook);
+            hook = fresh;
+        }
+
+        static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+        // Win+N 만 받아요(Shift·Ctrl·Alt 가 같이 눌린 조합과 프로그램이 만든 키는 그대로 통과)
+        internal static bool Wanted(int vk, int flags, bool win, bool shift, bool ctrl, bool alt)
+        {
+            return vk == 0x4E && (flags & Hook.LLKHF_INJECTED) == 0 && win && !shift && !ctrl && !alt;
+        }
+
+        IntPtr OnKey(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0)
+            {
+                int vk = Marshal.ReadInt32(l), flags = Marshal.ReadInt32(l, 8), msg = w.ToInt32();
+                bool down = msg == 0x100 || msg == 0x104, up = msg == 0x101 || msg == 0x105;
+                if (vk == 0x4E && (flags & Hook.LLKHF_INJECTED) == 0)
+                {
+                    if (down && Wanted(vk, flags, Down(0x5B) || Down(0x5C), Down(0x10), Down(0x11), Down(0x12)))
+                    {
+                        // Win 키를 뗄 때 시작 메뉴가 열리지 않게 '빈 키'를 하나 끼워 넣음
+                        keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                        swallowUp = true;
+                        try { fire(); } catch (Exception ex) { Store.Log("Win+N " + ex.Message); }
+                        return (IntPtr)1;
+                    }
+                    if (up && swallowUp) { swallowUp = false; return (IntPtr)1; }
+                }
+            }
+            return Hook.CallNextHookEx(hook, code, w, l);
+        }
+
+        public void Dispose()
+        {
+            if (!worker.IsAlive || pump == null) return;
+            try { pump.BeginInvoke((Action)Application.ExitThread); } catch (InvalidOperationException) { }
+            worker.Join(1000);
+        }
+    }
+
+    // 12/16 'Win+Shift+S 를 척척 캡처로'를 잘 보이게: 설정 카드 · 홈 칩 · 처음 한 번 알림 (키를 받는 일은 위 SnipKeyOverride)
+    internal static class SnipKeyUi
+    {
+        internal const string Key = "캡처.WinShiftS", SeenKey = "캡처.WinShiftS.안내봄";
+        internal const bool DefaultOn = true;   // 12/18 처음 켠 사람도 Win+Shift+S 가 척척 캡처로 (끈 사람 값은 그대로)
+        internal const string Title = "Win + Shift + S 를 척척 캡처로 쓰기";
+        internal static bool Active { get { return Store.GetBool(Key, DefaultOn) && FeatureSwitch.On("screen"); } }
+
+        // 키 모양 칸 하나를 그리고 그 폭을 돌려줘요
+        internal static int CapWidth(string text, Font font) { return TextRenderer.MeasureText(text, font).Width + font.Height / 2; }
+        internal static int DrawCap(Graphics g, string text, Font font, int x, int middle)
+        {
+            var r = new Rectangle(x, middle - (font.Height + 6) / 2, CapWidth(text, font), font.Height + 6);
+            PhoneUi.Look.FillRound(g, Soft.Second, r, 5f);
+            PhoneUi.Look.DrawRound(g, Theme.Line, 1f, r, 5f);
+            TextRenderer.DrawText(g, text, font, r, Theme.Ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            return r.Width;
+        }
+    }
+
+    // 설정 › 화면 도구 › 캡처 맨 위 카드 = 스위치(누르면 바로 저장·적용)
+    internal sealed class SnipKeyCard : CheckBox
+    {
+        readonly Font head = Theme.Bold(10.5f), body = Theme.Font(9f), cap = Theme.Bold(9f);
+        const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+
+        internal SnipKeyCard(bool on)
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Text = SnipKeyUi.Title; Checked = on; AutoSize = false; Cursor = Cursors.Hand;
+            BackColor = Theme.Back; ForeColor = Theme.Ink; Margin = new Padding(0, 4, 0, 8);
+            Tag = (Action<int>)delegate(int w) { int width = Math.Min(w, 800); Size = new Size(width, HeightFor(width)); };
+            Soft.Keep(this);
+        }
+
+        internal string Headline { get { return HeadlineFor(Checked); } }
+        internal string Explain { get { return ExplainFor(Checked); } }
+        static string HeadlineFor(bool on) { return on ? "척척 캡처로 열기" : "Windows 캡처 도구 (원래대로)"; }
+        static string ExplainFor(bool on)
+        {
+            if (!FeatureSwitch.On("screen")) return "'화면 도구' 기능이 꺼져 있어 지금은 Windows 캡처 도구가 열려요.";
+            return on ? "Windows 캡처 도구 대신 척척 캡처(저장 + 복사)가 떠요. 척척을 끄면 원래대로예요."
+                : "손에 익은 이 키로 척척 캡처를 쓰고 싶을 때 켜세요. 누르면 바로 적용돼요.";
+        }
+        internal string State { get { return Checked ? "켜짐" : "꺼짐"; } }
+
+        int Pad { get { return Math.Max(12, head.Height * 2 / 3); } }
+        int Track { get { return head.Height + 2; } }
+        int KeysWidth { get { return SnipKeyUi.CapWidth("Win", cap) + SnipKeyUi.CapWidth("Shift", cap) + SnipKeyUi.CapWidth("S", cap) + TextRenderer.MeasureText("+", body).Width * 2 + TextRenderer.MeasureText("→", head).Width + 8; } }
+        int SideWidth { get { return Track * 2 + 4; } }
+        // 넓으면 [키] [설명] [스위치] 한 줄 · 좁으면 키와 스위치가 윗줄, 설명이 아랫줄
+        bool Stacked(int width) { return width - Pad * 3 - KeysWidth - SideWidth < body.Height * 13; }
+        int TextWidth(int width) { return Math.Max(40, Stacked(width) ? width - Pad * 2 : width - Pad * 4 - KeysWidth - SideWidth); }
+        // 켜짐·꺼짐 중 긴 쪽에 맞춰요: 누를 때 높이가 바뀌면 아래 줄과 겹쳐요
+        int TextHeight(int width)
+        {
+            var area = new Size(TextWidth(width), 999);
+            return new[] { true, false }.Max(on => TextRenderer.MeasureText(HeadlineFor(on), head, area, Wrap).Height + 2 + TextRenderer.MeasureText(ExplainFor(on), body, area, Wrap).Height);
+        }
+        int SideHeight { get { return Track + 2 + body.Height; } }
+        internal int HeightFor(int width)
+        {
+            return Stacked(width) ? Pad * 2 + SideHeight + 6 + TextHeight(width) : Pad * 2 + Math.Max(SideHeight, TextHeight(width));
+        }
+
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            bool found = BackColor.ToArgb() == Theme.Accent.ToArgb();   // '설정 찾기'가 이 줄을 표시할 때
+            var frame = new RectangleF(1, 1, Width - 3, Height - 3);
+            PhoneUi.Look.FillRound(g, Theme.Panel, frame, 10);
+            PhoneUi.Look.DrawRound(g, Checked || found ? Theme.AccentText : Theme.Line, found || Focused && ShowFocusCues ? 2.5f : Checked ? 1.6f : 1f, frame, 10);
+
+            bool stacked = Stacked(Width);
+            int sideTop = stacked ? Pad : (Height - SideHeight) / 2, middle = sideTop + SideHeight / 2;
+            int x = Pad;
+            string[] keys = { "Win", "Shift", "S" };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (i > 0) x += Join(g, "+", body, x, middle);
+                x += SnipKeyUi.DrawCap(g, keys[i], cap, x, middle);
+            }
+            Join(g, "→", head, x + 8, middle);
+
+            int tw = TextWidth(Width), tx = stacked ? Pad : Pad * 2 + KeysWidth;
+            int headHeight = TextRenderer.MeasureText(Headline, head, new Size(tw, 999), Wrap).Height;
+            int ty = stacked ? Pad + SideHeight + 6 : (Height - headHeight - 2 - TextRenderer.MeasureText(Explain, body, new Size(tw, 999), Wrap).Height) / 2;
+            TextRenderer.DrawText(g, Headline, head, new Rectangle(tx, ty, tw, headHeight), Theme.Ink, Wrap);
+            TextRenderer.DrawText(g, Explain, body, new Rectangle(tx, ty + headHeight + 2, tw, Height - ty - headHeight - 2), Theme.Sub, Wrap);
+
+            int w = Track * 2, sx = Width - Pad - w;
+            Color off = Theme.Dark ? Color.FromArgb(70, 78, 92) : Color.FromArgb(176, 184, 194);
+            PhoneUi.Look.FillRound(g, Checked ? PhoneUi.Look.Accent : off, new RectangleF(sx, sideTop, w, Track), Track / 2f);
+            using (var knob = new SolidBrush(Color.White)) g.FillEllipse(knob, sx + 3 + (Checked ? w - Track : 0), sideTop + 3, Track - 6, Track - 6);
+            TextRenderer.DrawText(g, State, body, new Rectangle(sx - 4, sideTop + Track + 2, w + 8, body.Height), Checked ? Theme.AccentText : Theme.Sub,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        static int Join(Graphics g, string text, Font font, int x, int middle)
+        {
+            Size s = TextRenderer.MeasureText(text, font);
+            TextRenderer.DrawText(g, text, font, new Point(x, middle - s.Height / 2), Theme.Sub);
+            return s.Width;
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) { head.Dispose(); body.Dispose(); cap.Dispose(); } base.Dispose(disposing); }
+    }
+
+    // 홈 '화면 캡처' 칸의 작은 칩 — 켜져 있을 때만 보이고, 누르면 설정의 카드로 가요
+    internal sealed class SnipKeyChip : Control
+    {
+        const string Keys_ = "Win+Shift+S", Words = "척척 캡처";
+        readonly Font cap, word;
+        bool hover;
+
+        internal SnipKeyChip(float zoom)
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            cap = Theme.Bold(9f * zoom); word = Theme.Font(9f * zoom);
+            Text = Keys_ + " " + Words; AccessibleName = Keys_ + " 는 " + Words + " · 설정 열기"; AccessibleRole = AccessibleRole.PushButton;
+            Cursor = Cursors.Hand; TabStop = true; Height = cap.Height + 12;
+        }
+
+        int Dot { get { return Height / 4; } }
+        int ShortWidth { get { return Dot * 2 + 8 + SnipKeyUi.CapWidth(Keys_, cap) + Dot; } }
+        internal int IdealWidth { get { return ShortWidth + TextRenderer.MeasureText(Words, word).Width + 4; } }
+        internal bool ShowsWords { get { return Width >= IdealWidth; } }
+
+        // 알약 밖 모서리는 칸 밖으로(카드 위에 네모 자국이 남지 않게)
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Width < 1 || Height < 1) return;
+            using (var path = PhoneUi.Look.Round(new RectangleF(0, 0, Width, Height), Height / 2f)) Region = new Region(path);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override bool IsInputKey(Keys k) { return k == Keys.Enter || k == Keys.Space || base.IsInputKey(k); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) { e.Handled = true; OnClick(EventArgs.Empty); }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(PhoneUi.Look.Card);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var frame = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            PhoneUi.Look.FillRound(g, hover ? Theme.AccentSoft : PhoneUi.Look.Card2, frame, Height / 2f);
+            PhoneUi.Look.DrawRound(g, Focused ? Theme.AccentText : Theme.Line, Focused ? 2f : 1f, frame, Height / 2f);
+            using (var on = new SolidBrush(Theme.Tone(Color.FromArgb(46, 160, 100)))) g.FillEllipse(on, Dot, (Height - Dot) / 2, Dot, Dot);
+            int x = Dot * 2 + 6;
+            x += SnipKeyUi.DrawCap(g, Keys_, cap, x, Height / 2) + 4;
+            if (ShowsWords) TextRenderer.DrawText(g, Words, word, new Rectangle(x, 0, Width - x, Height), Theme.Ink,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) { cap.Dispose(); word.Dispose(); } base.Dispose(disposing); }
+    }
+
+    // Win+Shift+S 를 처음 눌렀을 때 한 번만 뜨는 안내. 초점을 뺏지 않아요.
+    internal sealed class SnipKeyNotice : Form
+    {
+        internal readonly Button Off, Ok;
+
+        internal SnipKeyNotice(Action turnOff)
+        {
+            Font = Theme.Font(10f); BackColor = Theme.Panel; ForeColor = Theme.Ink;
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
+            Text = "척척 캡처 안내";
+            int unit = TextRenderer.MeasureText("가", Font).Height, pad = unit, inner = unit * 19;
+            var title = new Label { Text = "척척 캡처가 열렸어요", Font = Theme.Bold(11f), AutoSize = true, MaximumSize = new Size(inner, 0), Location = new Point(pad, pad), ForeColor = Theme.Ink };
+            var body = new Label { Text = "Win+Shift+S를 척척이 대신 받고 있어요. 원래 Windows 캡처 도구로 돌리려면 [끄기]를 누르세요. 나중에는 설정 > 화면 도구 맨 위 스위치로 바꿔요.",
+                AutoSize = true, MaximumSize = new Size(inner, 0), ForeColor = Theme.Sub };
+            Controls.AddRange(new Control[] { title, body });
+            body.Location = new Point(pad, pad + title.PreferredSize.Height + unit / 2);
+            int y = body.Top + body.PreferredSize.Height + unit, h = unit * 2;
+            int okWidth = unit * 7, offWidth = unit * 5;
+            Ok = Ui.MainButton("알겠어요", new Rectangle(pad + inner - okWidth, y, okWidth, h));
+            Off = Ui.SubButton("끄기", new Rectangle(Ok.Left - offWidth - unit / 2, y, offWidth, h));
+            Ok.Click += delegate { Close(); };
+            Off.Click += delegate { Close(); turnOff(); };
+            Controls.AddRange(new Control[] { Off, Ok });
+            ClientSize = new Size(inner + pad * 2, y + h + pad);
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(wa.Right - Width - 16, wa.Top + 16);   // 오른쪽 아래는 캡처 미리보기 자리라 위에 띄워요
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams cp = base.CreateParams; cp.ExStyle |= Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST | Native.WS_EX_NOACTIVATE; return cp; }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var pen = new Pen(Theme.AccentText)) e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    // 🎬 움직임 녹화: 고른 곳을 찍어 GIF로 저장하고, 파일을 복사해 Ctrl+V로 붙일 수 있게
     // 11/30 2차: 최대 10초 · ESC 누르면 바로 끝 · 끝나면 편집 창에서 어디서부터 어디까지 넣을지 자르기
     internal static class GifRecorder
     {
@@ -8642,7 +10604,7 @@ namespace CheokCheok
             var frames = new List<Bitmap>();
             busy = true;
             // 녹화하는 곳 바깥에 빨간 테두리(찍히지 않게 3px 바깥) · 마우스는 통과
-            // 창 하나로 네모 테두리(속은 투명) — 막대 4개는 Windows 최소 크기 때문에 두껍게·빠지게 보였음(11/30 사용자 요청)
+            // 창 하나로 네모 테두리(속은 투명) — 막대 4개는 Windows 최소 크기 때문에 두껍게 보였음
             var edges = new List<Form>();
             System.Windows.Forms.Timer timer = null;
             Bitmap full = null;
@@ -8821,7 +10783,7 @@ namespace CheokCheok
         }
     }
 
-    // 🎞 MP4·AVI 저장(11/30 사용자 요청) — 설치·인터넷 없이 Windows 안에 든 것만 씀
+    // 🎞 MP4·AVI 저장 — 설치·인터넷 없이 Windows 안에 든 것만 씀
     internal static class VideoWriter
     {
         // AVI(MJPEG): 장면마다 JPG 한 장 — Windows 기본 플레이어로 열림
@@ -8991,7 +10953,7 @@ namespace CheokCheok
         }
     }
 
-    // ✂ 녹화 편집(11/30 사용자 의견): 앞뒤를 잘라 원하는 부분만 GIF로
+    // ✂ 녹화 편집: 앞뒤를 잘라 원하는 부분만 GIF로
     internal sealed class GifEditForm : Form
     {
         internal event Action<int, int, string> Saved;
@@ -9040,7 +11002,7 @@ namespace CheokCheok
             mk("처음부터 끝까지", 130, delegate { from = 0; to = frames.Count - 1; Upd(); });
             mk("버리기", 80, delegate { if (SkinBox.Show(this, "녹화한 것을 버릴까요?", "척척 도우미", MessageBoxButtons.YesNo) == DialogResult.Yes) { done = true; Close(); if (Dropped != null) Dropped(); } });
             x = 12; y += 42;
-            // 🎞 파일 형식(11/30 사용자 의견) — 고른 것은 다음에도 기억
+            // 🎞 파일 형식(GIF·MP4·AVI) — 고른 것은 다음에도 기억
             fmt = Store.Get("캡처.녹화형식", "GIF").ToUpperInvariant();
             var fl = new Label { Text = "파일 형식", ForeColor = Color.FromArgb(200, 205, 215), AutoSize = true, Location = new Point(x, y + 8) };
             Controls.Add(fl); x += 80;
@@ -9128,7 +11090,7 @@ namespace CheokCheok
 
     internal sealed class RecordingFrame : Form
     {
-        const int Gap = 2, Line = 2;        // 12/3 사용자 요청: 범위 빨간 테두리가 너무 굵었음(3~4px → 2px)
+        const int Gap = 2, Line = 2;        // 범위 빨간 테두리 두께 2px
         readonly Rectangle wanted;
         internal RecordingFrame(Rectangle area)
         {
@@ -9170,7 +11132,7 @@ namespace CheokCheok
         {
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true;
             wanted = bounds; MinimumSize = new Size(1, 1);
-            StartPosition = FormStartPosition.Manual; Bounds = bounds; BackColor = Color.FromArgb(230, 43, 57);
+            StartPosition = FormStartPosition.Manual; Bounds = bounds; BackColor = RecordingBar.Red;
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -9193,14 +11155,17 @@ namespace CheokCheok
         }
         internal static IEnumerable<RecordingEdge> Create()
         {
-            const int line = 4;
+            // 화면을 덜 가리게 네 모서리 ㄱ자만 (44px · 3px)
+            const int line = 3, arm = 44;
             foreach (var screen in Screen.AllScreens)
             {
                 var b = screen.Bounds;
-                yield return new RecordingEdge(new Rectangle(b.Left, b.Top, b.Width, line));
-                yield return new RecordingEdge(new Rectangle(b.Left, b.Bottom - line, b.Width, line));
-                yield return new RecordingEdge(new Rectangle(b.Left, b.Top + line, line, b.Height - 2 * line));
-                yield return new RecordingEdge(new Rectangle(b.Right - line, b.Top + line, line, b.Height - 2 * line));
+                foreach (bool right in new[] { false, true })
+                    foreach (bool bottom in new[] { false, true })
+                    {
+                        yield return new RecordingEdge(new Rectangle(right ? b.Right - arm : b.Left, bottom ? b.Bottom - line : b.Top, arm, line));
+                        yield return new RecordingEdge(new Rectangle(right ? b.Right - line : b.Left, bottom ? b.Bottom - arm : b.Top + line, line, arm - line));
+                    }
             }
         }
     }
@@ -9327,26 +11292,58 @@ namespace CheokCheok
         protected readonly TableLayoutPanel rows;
         protected readonly Label result;
         protected readonly FlowLayoutPanel buttons;
+        // desc 를 주면 '한 가족 틀'(머리줄 · 카드 · 아래 단추줄). cardTitle 이 없으면 본문(Body)을 창이 직접 채워요
+        protected readonly Panel Body;
+        readonly FamilyFoot foot;
 
-        protected WorkToolForm(string title, int height)
+        protected WorkToolForm(string title, int height, string desc = null, string cardTitle = null)
         {
             Text = title; Font = Theme.Font(10f); BackColor = Theme.Back; ForeColor = Theme.Ink;
-            ClientSize = new Size(490, height); MinimumSize = new Size(440, height + 40);
+            bool family = desc != null;
+            ClientSize = new Size(family ? 600 : 490, height); MinimumSize = new Size(family ? 560 : 440, height + 40);
             StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = false;
             MaximizeBox = false; MinimizeBox = false;
-            var head = new Label { Text = title, Dock = DockStyle.Top, Height = 54, BackColor = Theme.Header,
-                ForeColor = Color.White, Font = Theme.Bold(15f), Padding = new Padding(18, 13, 0, 0) };
-            var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 8) };
             rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true };
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
             rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            if (family)
+            {
+                foot = new FamilyFoot(); result = foot.Status; buttons = foot.Buttons;
+                Body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 12) };
+                if (cardTitle != null)
+                {
+                    var card = new FamilyCard(cardTitle) { Dock = DockStyle.Fill };
+                    card.Controls.Add(rows);
+                    rows.BringToFront();
+                    Body.Controls.Add(card);
+                }
+                CancelButton = closeButton = AddAction("닫기", 74, delegate { dropping = true; Close(); dropping = false; }, false);
+                Controls.Add(Body); Controls.Add(foot); Controls.Add(new FamilyHead(title, desc));
+                return;
+            }
+            var head = new Label { Text = title, Dock = DockStyle.Top, Height = 54, BackColor = Theme.Header,
+                ForeColor = Color.White, Font = Theme.Bold(15f), Padding = new Padding(18, 13, 0, 0) };
+            var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 8) };
             result = new Label { Dock = DockStyle.Bottom, Height = 47, BackColor = Theme.AccentSoft,
                 ForeColor = Theme.Ink, Font = Theme.Bold(10f), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(9, 0, 0, 0) };
             buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
                 Height = 51, Padding = new Padding(0, 8, 0, 0), WrapContents = false };
-            CancelButton = AddAction("닫기", 74, Close, false);
+            CancelButton = closeButton = AddAction("닫기", 74, delegate { dropping = true; Close(); dropping = false; }, false);
             body.Controls.Add(rows); body.Controls.Add(result); body.Controls.Add(buttons);
             Controls.Add(body); Controls.Add(head);
+        }
+
+        readonly Button closeButton;
+        bool dropping;   // [취소]를 누른 닫기(묻지 않고 버림)
+
+        // 값을 바꾸는 창: '닫기' → '취소', X·Esc 는 바꾼 게 있으면 "저장할까요?"
+        protected void SaveOrCancel(Func<bool> dirty, Func<bool> save, Action discard = null)
+        {
+            closeButton.Text = "취소";
+            var tips = new ToolTip();
+            tips.SetToolTip(closeButton, "바꾼 것을 버리고 닫아요.");
+            Disposed += delegate { tips.Dispose(); };
+            SaveAsk.Attach(this, null, delegate { return !dropping && dirty(); }, save, discard);
         }
 
         protected void AddField(string name, Control control, int height = 39)
@@ -9365,6 +11362,7 @@ namespace CheokCheok
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            PerformLayout();   // 머리줄 높이(설명 줄 수)가 정해진 뒤에 재요
             int need = 0;
             foreach (RowStyle style in rows.RowStyles) need += (int)Math.Ceiling(style.Height);
             int more = need + 8 - rows.ClientSize.Height;
@@ -9375,6 +11373,8 @@ namespace CheokCheok
 
         protected Button AddAction(string text, int width, Action click, bool primary)
         {
+            if (foot != null)
+                return foot.Add(text, primary ? FamilyKind.Primary : text.Contains("지우기") || text.Contains("멈춤") ? FamilyKind.Danger : FamilyKind.Normal, click);
             var button = primary ? Ui.MainButton(text, new Rectangle(0, 0, width, 35))
                 : Ui.SubButton(text, new Rectangle(0, 0, width, 35));
             button.Click += delegate { click(); };
@@ -9551,12 +11551,12 @@ namespace CheokCheok
                 refresh();
             };
             list.SelectedIndexChanged += delegate { refresh(); };
-            AddAction("저장", 78, delegate
+            Func<bool> keep = delegate
             {
                 if (String.IsNullOrWhiteSpace(name.Text) || String.IsNullOrWhiteSpace(body.Text))
                 {
                     result.Text = "이름과 본문을 입력해 주세요.";
-                    return;
+                    return false;
                 }
                 int index = list.SelectedIndex;
                 var entry = new WorkTemplate(name.Text.Trim(), body.Text);
@@ -9565,7 +11565,9 @@ namespace CheokCheok
                 WorkTemplate.Save(templates);
                 reload(index);
                 result.Text = "틀을 저장했어요.";
-            }, true);
+                return true;
+            };
+            AddAction("저장", 78, delegate { keep(); }, true);
             AddAction("새 틀", 82, delegate { list.SelectedIndex = -1; refresh(); name.Focus(); }, false);
             AddAction("지우기", 74, delegate
             {
@@ -9576,6 +11578,11 @@ namespace CheokCheok
                 reload(Math.Min(index, templates.Count - 1));
             }, false);
             refresh();
+            SaveOrCancel(delegate
+            {
+                var item = list.SelectedItem as WorkTemplate;
+                return name.Text != (item == null ? "" : item.Name) || body.Text != (item == null ? "" : item.Body);
+            }, keep);
         }
     }
 
@@ -9587,7 +11594,7 @@ namespace CheokCheok
                 Height = 185, Lines = Store.ReadLines(WorkCalculations.HolidayFile) };
             AddField("날짜 목록", input, 195);
             result.Text = "날짜를 한 줄에 하나씩 적어요. 예 2026-12-25";
-            AddAction("저장", 80, delegate
+            Func<bool> keep = delegate
             {
                 var dates = new SortedSet<DateTime>();
                 foreach (string line in input.Lines)
@@ -9597,13 +11604,16 @@ namespace CheokCheok
                     if (!WorkCalculations.TryHoliday(line, out date))
                     {
                         result.Text = "날짜를 YYYY-MM-DD 형식으로 적어 주세요.";
-                        return;
+                        return false;
                     }
                     dates.Add(date);
                 }
                 Store.WriteLines(WorkCalculations.HolidayFile, dates.Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
-                Close();
-            }, true);
+                return true;
+            };
+            AddAction("저장", 80, delegate { if (keep()) { DialogResult = DialogResult.OK; Close(); } }, true);
+            string opened = input.Text;
+            SaveOrCancel(delegate { return input.Text != opened; }, keep);
         }
     }
 
@@ -9622,7 +11632,11 @@ namespace CheokCheok
         static Color Muted { get { return Theme.Sub; } }
         static Color Rail { get { return Theme.Dark ? Color.FromArgb(27, 31, 37) : Color.FromArgb(233, 236, 240); } }
         static readonly string[] Groups = { "문장 넣기", "매크로", "화면 도구", "날짜·금액·계산", "알리미", "일반", "화면 꾸미기" };
-        static readonly string[] GroupGlyphs = { "\uE8D2", "\uE768", "\uE722", "\uE787", "\uEA8F", "\uE713", "\uE790" };
+        internal const int WholeFrom = 5;   // 651: 이 번호(일반)부터는 척척 전체에 관한 묶음 → 왼쪽 목록에 구분선
+        static readonly string[] GroupIcons ={ "text", "macro", "camera", "calendar", "bell", "gear", "palette" };
+        static readonly Color[] GroupColors = { IconTile.Coral, IconTile.Amber, IconTile.Blue, IconTile.Mint, IconTile.Amber, IconTile.Gray, IconTile.Teal };
+        static readonly string[] GroupWhen = { "자주 치는 글이나 바로 열기를 고칠 때", "같은 클릭·입력을 되풀이시키는 방법을 바꿀 때", "캡처·형광펜·창 다루기를 바꿀 때",
+            "날짜·금액이 들어가는 모양을 바꿀 때", "알림이 오는 소리·방식을 바꿀 때", "켜기·보관·옮기기처럼 척척 전체를 손볼 때", "밝기·색·글자 크기·홈 모양을 바꿀 때" };
         static readonly string[] GroupAbout = { "자주 쓰는 글과 바로 열기를 다뤄요", "반복하는 클릭·입력을 녹화해서 대신 해요", "화면을 찍고, 표시하고, 창을 다뤄요",
             "날짜·금액을 넣고 계산해요", "정한 때에 알려 줘요", "켜기·보관·옮기기처럼 척척 전체에 관한 것", "밝기·색·글자 크기와 홈 모양을 골라요" };
         CardBoard board;
@@ -9650,6 +11664,7 @@ namespace CheokCheok
         bool resetting;
         readonly List<Action> previews = new List<Action>();
         internal const string MainScreenAction = "main-screen-action";
+        internal readonly SettingsDraft Draft = new SettingsDraft();   // [저장] 전까지는 파일에 연 때 값 그대로
 
         internal SettingsForm(SettingsGroup group, Action<SettingsForm, SettingsGroup> build, Size workArea)
         {
@@ -9668,6 +11683,14 @@ namespace CheokCheok
                 BorderStyle = BorderStyle.None, IntegralHeight = false, ItemHeight = 42, DrawMode = DrawMode.OwnerDrawFixed, AccessibleName = "설정 그룹" };
             navigation.Items.AddRange(Groups);
             navigation.DrawItem += DrawGroup;
+            int tipAt = -1;
+            navigation.MouseMove += delegate(object o, MouseEventArgs m)
+            {
+                int i = navigation.IndexFromPoint(m.Location);
+                if (i == tipAt) return;
+                tipAt = i;
+                tips.SetToolTip(navigation, i >= 0 && i < GroupWhen.Length ? GroupWhen[i] : "");
+            };
             navigation.SelectedIndexChanged += delegate { if (navigation.SelectedIndex >= 0) ShowPage(null); };
             search = new TextBox { Dock = DockStyle.Top, BackColor = Field, ForeColor = Light, BorderStyle = BorderStyle.FixedSingle,
                 Font = Theme.Font(10.5f), AccessibleName = "설정 찾기" };
@@ -9678,6 +11701,7 @@ namespace CheokCheok
             searchTimer.Tick += delegate { searchTimer.Stop(); RunSearch(); };
             search.KeyDown += delegate(object o, KeyEventArgs k) { if (k.KeyCode == Keys.Escape && search.Text.Length > 0) { search.Clear(); k.SuppressKeyPress = true; } };
             Disposed += delegate { searchTimer.Dispose(); };
+            Ui.SearchCue(search, "예: 소리, 단축키, 캡처");
             tips.SetToolTip(search, "'소리', '단축키', '캡처'처럼 적으면 그 설정이 있는 묶음과 줄을 표시해요");
             rail.Controls.Add(navigation); rail.Controls.Add(searchGap); rail.Controls.Add(search); rail.Controls.Add(searchLabel); rail.Controls.Add(title);
 
@@ -9690,12 +11714,20 @@ namespace CheokCheok
             reset = DarkButton("기본값으로 되돌리기", 174); reset.Width = Math.Max(174, PhoneUi.CButton.WantWidth(reset.Text, Font, "undo"));
             reset.Location = new Point(0, 10);
             reset.Click += delegate { ResetGroup(); };
-            var close = Ui.SubButton("닫기", new Rectangle(0, 10, 106, 36));
-            close.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            bottom.Controls.AddRange(new Control[] { reset, close });
-            bottom.SizeChanged += delegate { close.Left = bottom.ClientSize.Width - close.Width; };
-            close.Click += delegate { Close(); };
-            CancelButton = close;
+            var cancel = Ui.SubButton("취소", new Rectangle(0, 10, 90, 36));
+            var save = Ui.MainButton("저장", new Rectangle(0, 10, 110, 36));
+            cancel.Anchor = save.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            bottom.Controls.AddRange(new Control[] { reset, save, cancel });
+            bottom.SizeChanged += delegate { cancel.Left = bottom.ClientSize.Width - cancel.Width; save.Left = cancel.Left - save.Width - 8; };
+            tips.SetToolTip(save, "바꾼 설정을 남기고 창을 닫아요.");
+            tips.SetToolTip(cancel, "바꾼 것을 버리고, 창을 열기 전 설정으로 돌아가요.");
+            tips.SetToolTip(reset, "이 묶음을 처음 값으로 바꿔요. [저장]을 눌러야 남아요.");
+            cancel.DialogResult = DialogResult.Cancel;
+            save.Click += delegate { EndEdits(this); Draft.Keep(); DialogResult = DialogResult.OK; Close(); };
+            SaveAsk.Attach(this, cancel, delegate { EndEdits(this); return Draft.Dirty; }, delegate { Draft.Keep(); return true; }, delegate { Draft.Undo(); });
+            FormClosed += delegate { Draft.Close(); };
+            foreach (HotkeyDef d in Hotkeys.All) Draft.Default("단축키." + d.Id, d.Default);
+            foreach (var item in FeatureSwitch.Items) Draft.Default("기능." + item.Id, "1");
             Soft.Apply(bottom, false);
             page.Controls.Add(workspace); page.Controls.Add(bottom); page.Controls.Add(status); page.Controls.Add(about); page.Controls.Add(heading);
             Controls.Add(page); Controls.Add(rail);
@@ -9711,13 +11743,25 @@ namespace CheokCheok
             bool selected = (e.State & DrawItemState.Selected) != 0;
             using (var brush = new SolidBrush(Rail))
                 e.Graphics.FillRectangle(brush, e.Bounds);
+            if (e.Index == WholeFrom)   // 651: 위는 기능별 묶음, 아래(일반·화면 꾸미기)는 척척 전체 — 가는 선으로 나눠요
+                using (var pen = new Pen(Theme.Line))
+                    e.Graphics.DrawLine(pen, e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Right - 6, e.Bounds.Y);
             if (selected) PhoneUi.Look.FillRound(e.Graphics, Theme.AccentSoft, new RectangleF(e.Bounds.X, e.Bounds.Y + 2, e.Bounds.Width, e.Bounds.Height - 4), 8f);
-            var label = new Rectangle(e.Bounds.X + 30, e.Bounds.Y, e.Bounds.Width - 30, e.Bounds.Height);
+            var label = new Rectangle(e.Bounds.X + 34, e.Bounds.Y, e.Bounds.Width - 34, e.Bounds.Height);
             bool hit = query.Length > 0 && Matches(e.Index);
             Color ink = selected ? Theme.Ink : query.Length > 0 && !hit ? Muted : Light;
-            e.Graphics.DrawImageUnscaled(UiIcon.Glyph(GroupGlyphs[e.Index], selected ? Theme.AccentText : ink, 17), e.Bounds.X + 8, e.Bounds.Y + (e.Bounds.Height - 17) / 2);
-            TextRenderer.DrawText(e.Graphics, Groups[e.Index] + (hit ? "  ●" : ""), Font, label, ink,
+            e.Graphics.DrawImageUnscaled(IconTile.Get(GroupIcons[e.Index], GroupColors[e.Index], 22), e.Bounds.X + 6, e.Bounds.Y + (e.Bounds.Height - 22) / 2);
+            TextRenderer.DrawText(e.Graphics, Groups[e.Index], Font, label, ink,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (hit)
+            {
+                // 찾은 곳 수를 오른쪽에 알약으로(12/17): 어느 묶음에 몇 줄 있는지 한눈에
+                string n = HitCount(e.Index).ToString();
+                Size ns = TextRenderer.MeasureText(n, Font);
+                var pill = new RectangleF(e.Bounds.Right - ns.Width - 18, e.Bounds.Y + (e.Bounds.Height - ns.Height - 2) / 2f, ns.Width + 10, ns.Height + 2);
+                PhoneUi.Look.FillRound(e.Graphics, Theme.Accent, pill, pill.Height / 2f);
+                TextRenderer.DrawText(e.Graphics, n, Font, Rectangle.Round(pill), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
             e.DrawFocusRectangle();
         }
 
@@ -9749,6 +11793,7 @@ namespace CheokCheok
             board = null; card = null; details = null;
             flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
             workspace.Controls.Add(flow);
+            SmoothScroll.Attach(flow);   // 휠: 마우스가 올라 있는 설정 판을 부드럽게(SmoothScroll.cs)
             Soft.DarkBar(flow);
             preferredEditor = requestedEditor;
             build(this, (SettingsGroup)navigation.SelectedIndex);
@@ -9790,6 +11835,15 @@ namespace CheokCheok
             return groupText.TryGetValue(group, out text) && text.Split('\n').Any(SettingHit);
         }
 
+        // 묶음 안에서 찾는 말에 맞는 짧은 줄(제목·항목 이름) 수. 긴 설명 줄은 세지 않아요.
+        int HitCount(int group)
+        {
+            string text;
+            if (!groupText.TryGetValue(group, out text)) return SettingHit(Groups[group]) ? 1 : 0;
+            int n = text.Split('\n').Where(l => l.Length > 0 && l.Length <= 40).Count(SettingHit);
+            return n > 0 ? n : 1;
+        }
+
         // 12/3 검색: 설정 찾기도 붙여 쓴 말·초성·같은 뜻 말로. 긴 설명 글은 초성으로는 안 맞춰요(너무 많이 칠해져서)
         bool SettingHit(string line)
         {
@@ -9814,6 +11868,7 @@ namespace CheokCheok
             {
                 for (int i = 0; i < Groups.Length; i++) if (Matches(i)) { navigation.SelectedIndex = i; return; }
                 heading.Text = Groups[navigation.SelectedIndex] + "  ·  '" + query + "' 없음";
+                about.Text = "어느 묶음에도 맞는 설정이 없어요. 다른 말로 찾아 보세요 (예: 소리, 단축키, 캡처). 칸을 지우면 전부 돌아와요.";
                 return;
             }
             if (before.Length > 0 || query.Length > 0) ShowPage(editorPage);
@@ -9826,6 +11881,10 @@ namespace CheokCheok
             Mark(flow, ref first);
             if (first != null && board != null) ArrangeCards();
             heading.Text = Groups[navigation.SelectedIndex] + (first != null ? "  ·  '" + query + "' 찾음" : "");
+            // 다른 묶음에서도 찾은 곳을 그룹 제목으로 알려 줘요(왼쪽 목록의 숫자와 같은 내용)
+            var others = new List<string>();
+            for (int i = 0; i < Groups.Length; i++) if (i != navigation.SelectedIndex && Matches(i)) others.Add(Groups[i]);
+            if (others.Count > 0) about.Text = "다른 묶음에도 있어요: " + string.Join(" · ", others.ToArray());
             if (first != null) flow.ScrollControlIntoView(first);
         }
 
@@ -9846,13 +11905,26 @@ namespace CheokCheok
             }
         }
 
+        // 가져오기·되돌리기·다시 켜기 같은 일 전에: 안 저장한 게 있으면 먼저 정해요. false = 그만두기
+        internal bool Settle()
+        {
+            EndEdits(this);
+            if (!Draft.Dirty) return true;
+            DialogResult answer = SaveAsk.Answer(this);
+            if (answer == DialogResult.Yes) { Draft.Keep(); return true; }
+            if (answer != DialogResult.No) return false;
+            Draft.Undo();
+            ShowPage(editorPage);
+            return true;
+        }
+
         void ResetGroup()
         {
             if (SkinBox.Show(this, heading.Text + " 설정을 기본값으로 되돌릴까요?" +
-                (resetDetail == null ? "" : "\n\n" + resetDetail), Text,
+                (resetDetail == null ? "" : "\n\n" + resetDetail) + "\n\n[저장]을 눌러야 남아요.", Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             resetting = true;
-            try { foreach (Action restore in defaults) restore(); }
+            try { Draft.Edit(delegate { foreach (Action restore in defaults) restore(); }); }
             finally { resetting = false; }
             ShowPage(editorPage);
         }
@@ -9984,7 +12056,7 @@ namespace CheokCheok
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { DetachEditor(); HelpTable.Forget(tips); tips.Dispose(); }
+            if (disposing) { DetachEditor(); if (!Draft.Closed) { Draft.Undo(); Draft.Close(); } HelpTable.Forget(tips); tips.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -10081,6 +12153,7 @@ namespace CheokCheok
 
         public void AddCheck(string text, string key, bool def, string tip)
         {
+            Draft.Default(key, def ? "1" : "0");
             AddToggle(text, Store.GetBool(key, def), delegate(bool value) { Store.SetBool(key, value); }, tip);
             AddReset(delegate { Store.SetBool(key, def); }, null);
         }
@@ -10091,7 +12164,7 @@ namespace CheokCheok
             c.CheckedChanged += delegate
             {
                 if (resetting) return;
-                save(c.Checked);
+                Draft.Edit(delegate { save(c.Checked); });
                 foreach (Action refresh in previews) refresh();
             };
             if (tip != null) tips.SetToolTip(c, tip);
@@ -10104,7 +12177,8 @@ namespace CheokCheok
             TextBox t = new TextBox { Text = Store.Get(key, def), BackColor = Field, ForeColor = Light, BorderStyle = BorderStyle.FixedSingle, Bounds = new Rectangle(175, 3, 330, 26) };
             Label ex = new Label { ForeColor = Muted, Bounds = new Rectangle(175, 32, 335, 22) };
             Action show = delegate { try { ex.Text = preview != null ? preview(t.Text) : ""; } catch { ex.Text = "모양을 다시 확인해 주세요"; } };
-            t.TextChanged += delegate { if (!resetting) Store.Set(key, t.Text); show(); };
+            Draft.Default(key, def);
+            t.TextChanged += delegate { if (!resetting) Draft.Edit(delegate { Store.Set(key, t.Text); }); show(); };
             AddReset(delegate { Store.Set(key, def); }, null);
             previews.Add(show);
             show();
@@ -10120,11 +12194,61 @@ namespace CheokCheok
             cb.Items.AddRange(names ?? values);
             int idx = Array.IndexOf(values, Store.Get(key, def));
             cb.SelectedIndex = idx >= 0 ? idx : 0;
-            cb.SelectedIndexChanged += delegate { if (!resetting && cb.SelectedIndex >= 0) { Store.Set(key, values[cb.SelectedIndex]); foreach (Action refresh in previews) refresh(); } };
+            Draft.Default(key, def);
+            cb.SelectedIndexChanged += delegate { if (!resetting && cb.SelectedIndex >= 0) { Draft.Edit(delegate { Store.Set(key, values[cb.SelectedIndex]); }); foreach (Action refresh in previews) refresh(); } };
             AddReset(delegate { Store.Set(key, def); }, null);
             p.Controls.Add(cb);
             if (tip != null) AddRowTip(p, tip);
             Grow(p);
+        }
+
+        // Win+N 동작 셋 중 하나: 항목마다 옆에(좁으면 아래에) 설명 한 줄. [저장]·[취소]·기본값으로는 다른 설정과 같아요
+        internal void AddNotifyKeyChoice()
+        {
+            const string key = NotifyKeyOverride.Key;
+            string[] values = { NotifyKeyOverride.Mine, NotifyKeyOverride.AsWindows, NotifyKeyOverride.Ignore };
+            string[] names = { "척척이 받기", "윈도우 알림 창 그대로 열기", "아무것도 안 하기 (무시)" };
+            string[] notes = {
+                FeatureSwitch.On("alarms") ? "Windows 알림 창 대신 척척 '알리미' 칸이 열려요." : "'알리미' 기능이 꺼져 있어 지금은 Windows 알림 창이 열려요.",
+                "원래대로 Windows 알림 센터와 달력이 열려요.",
+                "눌러도 아무 창도 안 떠요. 자꾸 잘못 눌릴 때 써요."
+            };
+            var row = new Panel();
+            var title = new Label { Text = NotifyKeyOverride.Title, Font = Theme.Bold(10f), AutoSize = true, ForeColor = Theme.Ink };
+            var foot = new Label { Text = "척척이 켜져 있을 때만 바뀌고, [저장] 뒤 설정 창을 닫으면 적용돼요.", Font = Theme.Font(9f), ForeColor = Muted, AutoSize = true };
+            var picks = new RadioButton[values.Length];
+            var captions = new Label[values.Length];
+            string now = NotifyKeyOverride.Mode;
+            Draft.Default(key, values[0]);
+            for (int i = 0; i < values.Length; i++)
+            {
+                int index = i;
+                picks[i] = new RadioButton { Text = names[i], Font = Theme.Font(10f), Checked = values[i] == now, AutoSize = true, ForeColor = Theme.Ink, Cursor = Cursors.Hand };
+                captions[i] = new Label { Text = notes[i], Font = Theme.Font(9f), ForeColor = Muted, AutoSize = true };
+                picks[i].CheckedChanged += delegate { if (!resetting && picks[index].Checked) Draft.Edit(delegate { Store.Set(key, values[index]); }); };
+                row.Controls.AddRange(new Control[] { picks[i], captions[i] });
+            }
+            row.Controls.Add(title); row.Controls.Add(foot);
+            row.Tag = (Action<int>)delegate(int w)
+            {
+                int column = picks.Max(p => p.PreferredSize.Width) + 12;
+                bool beside = w >= column + captions.Max(c => c.PreferredWidth);
+                int y = title.PreferredHeight + 4;
+                for (int i = 0; i < picks.Length; i++)
+                {
+                    int high = picks[i].PreferredSize.Height;
+                    picks[i].Location = new Point(0, y);
+                    captions[i].MaximumSize = new Size(beside ? w - column : w - 20, 0);
+                    captions[i].Location = beside ? new Point(column, y + Math.Max(0, (high - captions[i].PreferredHeight) / 2)) : new Point(20, y + high);
+                    y += (beside ? Math.Max(high, captions[i].PreferredHeight) : high + captions[i].PreferredHeight) + 6;
+                }
+                foot.MaximumSize = new Size(w, 0);
+                foot.Location = new Point(0, y + 2);
+                row.Size = new Size(w, y + 2 + foot.PreferredHeight + 4);
+            };
+            AddReset(delegate { Store.Set(key, values[0]); });
+            Grow(row);
+            ((Action<int>)row.Tag)(620);   // 카드 없는 화면(알리미)은 폭 맞추기가 안 불려서 여기서 한 번 배치해요
         }
 
         internal void AddFormatButtons(string label, string key, string[] values, string[] reasons)
@@ -10150,7 +12274,7 @@ namespace CheokCheok
                 captions[i] = new Label { Text = reasons[i], Font = Theme.Font(9f), ForeColor = Muted,
                     AutoEllipsis = true, TextAlign = ContentAlignment.MiddleCenter };
                 tips.SetToolTip(buttons[i], reasons[i]);
-                buttons[i].Click += delegate { Store.Set(key, values[index]); selected = index; repaint(); };
+                buttons[i].Click += delegate { Draft.Edit(delegate { Store.Set(key, values[index]); }); selected = index; repaint(); };
                 row.Controls.AddRange(new Control[] { buttons[i], captions[i] });
             }
             row.Tag = (Action<int>)delegate(int w)
@@ -10170,6 +12294,7 @@ namespace CheokCheok
                 row.Size = new Size(w, y + 47);
             };
             repaint();
+            Draft.Default(key, values[0]);
             AddReset(delegate { Store.Set(key, values[0]); });
             Grow(row);
         }
@@ -10205,18 +12330,20 @@ namespace CheokCheok
                 int days = CaptureKeep.DaysOf(v);
                 if (days > 0)
                 {
-                    var old = CaptureKeep.Old(CaptureForm.CaptureDir(), days, DateTime.Now);
-                    if (old.Count > 0 && SkinBox.Show(this, old.Count + "장 · " + CaptureKeep.SizeText(old).Split('·')[1].Trim() + "가 휴지통으로 갑니다.\n(" + days + "일보다 오래된 척척 캡처만 · 완전 삭제가 아니라 휴지통이라 되돌릴 수 있어요)\n\n이렇게 할까요?",
+                    string dir = CaptureForm.CaptureDir();
+                    var old = CaptureKeep.Old(dir, days, DateTime.Now);
+                    if (old.Count > 0 && SkinBox.Show(this, old.Count + "장 · " + CaptureKeep.SizeText(old).Split('·')[1].Trim() + "가 휴지통으로 갑니다.\n(" + days + "일보다 오래된 척척 캡처만 · 완전 삭제가 아니라 휴지통이라 되돌릴 수 있어요)\n[저장]을 누를 때 보내요.\n\n이렇게 할까요?",
                         "캡처 보관 " + v, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                     { reverting = true; cb.SelectedIndex = prev; reverting = false; return; }
-                    Store.Set(key, v);
-                    if (old.Count > 0) { CaptureKeep.Sweep(CaptureForm.CaptureDir(), days, DateTime.Now); }
+                    Draft.Edit(delegate { Store.Set(key, v); });
+                    Draft.Later("sweep", old.Count > 0 ? (Action)delegate { CaptureKeep.Sweep(dir, days, DateTime.Now); } : null);
                 }
-                else Store.Set(key, v);
+                else { Draft.Edit(delegate { Store.Set(key, v); }); Draft.Later("sweep", null); }
                 prev = cb.SelectedIndex;
                 refresh();
             };
-            AddReset(delegate { Store.Set(key, "계속"); }, null);
+            Draft.Default(key, "계속");
+            AddReset(delegate { Store.Set(key, "계속"); Draft.Later("sweep", null); }, null);
             p.Controls.Add(cb);
             p.Controls.Add(info);
             Grow(p);
@@ -10238,16 +12365,17 @@ namespace CheokCheok
             n.ValueChanged += delegate
             {
                 if (resetting) return;
-                Store.Set(key, ((int)n.Value).ToString());
+                Draft.Edit(delegate { Store.Set(key, ((int)n.Value).ToString()); });
                 foreach (Action refresh in previews) refresh();
             };
+            Draft.Default(key, def.ToString());
             AddReset(delegate { Store.Set(key, def.ToString()); }, null);
             p.Controls.Add(n);
             if (tip != null) AddRowTip(p, tip);
             Grow(p);
         }
 
-        public void AddFolder(string label, string key, Func<string> current, string defaultLabel)
+        public void AddFolder(string label, string key, Func<string> current, string defaultLabel, string pickTip = "캡처를 저장할 폴더를 골라요.", string openTip = "캡처가 저장된 폴더를 열어요.")
         {
             Panel p = Row(label, 36);
             Label t = new Label { Text = Store.Get(key, "").Trim().Length == 0 ? defaultLabel : "고른 폴더",
@@ -10257,20 +12385,21 @@ namespace CheokCheok
             pick.SetBounds(306, 1, 60, 30);
             open.SetBounds(370, 1, 56, 30);
             tips.SetToolTip(t, current());
-            tips.SetToolTip(pick, "캡처를 저장할 폴더를 골라요.");
-            tips.SetToolTip(open, "캡처가 저장된 폴더를 열어요.");
+            tips.SetToolTip(pick, pickTip);
+            tips.SetToolTip(open, openTip);
             pick.Click += delegate
             {
                 using (FolderBrowserDialog d = new FolderBrowserDialog { Description = label, SelectedPath = current() })
                     if (d.ShowDialog(this) == DialogResult.OK)
                     {
-                        Store.Set(key, d.SelectedPath);
+                        Draft.Edit(delegate { Store.Set(key, d.SelectedPath); });
                         t.Text = "고른 폴더";
                         tips.SetToolTip(t, d.SelectedPath);
                         foreach (Action refresh in previews) refresh();
                     }
             };
             open.Click += delegate { try { string folder = current(); Directory.CreateDirectory(folder); Process.Start("explorer.exe", "\"" + folder + "\""); } catch { } };
+            Draft.Default(key, "");
             AddReset(delegate { Store.Set(key, ""); }, null);
             p.Controls.AddRange(new Control[] { t, pick, open });
             Grow(p);
@@ -10848,52 +12977,7 @@ namespace CheokCheok
         }
     }
 
-    // ───────────────────────── 단축키 모음 (한 장) ─────────────────────────
-    public class CheatSheetForm : Form
-    {
-        readonly int rowHeight;
-        public CheatSheetForm()
-        {
-            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; KeyPreview = true;
-            StartPosition = FormStartPosition.Manual; BackColor = Theme.Header; DoubleBuffered = true; Font = Theme.Font(11f);
-            int rows = Hotkeys.All.Count(d => d.Enabled && d.Current.Trim().Length > 0 && MainForm.KeyShownHere(d.Id));
-            Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-            rowHeight = Math.Max(18, Math.Min(36, (wa.Height - 118) / Math.Max(1, rows)));
-            Size = new Size(560, 112 + rows * rowHeight);
-            Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + (wa.Height - Height) / 2);
-            Deactivate += delegate { Close(); };
-            MouseClick += delegate { Close(); };
-        }
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            Keys k = e.KeyCode;
-            if (k == Keys.ControlKey || k == Keys.Menu || k == Keys.ShiftKey) return;
-            Close();
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, 0, 0, Width, 5);
-            using (Font f = Theme.Bold(15f)) TextRenderer.DrawText(g, "척척 도우미 단축키", f, new Point(26, 22), Color.White);
-            TextRenderer.DrawText(g, "Ctrl·Alt·Shift 말고 아무 키나 누르면 닫혀요", Theme.Font(9f), new Rectangle(0, 30, Width - 26, 20), Color.FromArgb(170, 176, 190), TextFormatFlags.Right);
-            int y = 76;
-            using (Font kf = Theme.Bold(11f))
-            {
-                foreach (HotkeyDef d in Hotkeys.All)
-                {
-                    if (!d.Enabled || d.Current.Trim().Length == 0 || !MainForm.KeyShownHere(d.Id)) continue;
-                    string keys = Hotkeys.Show(d);
-                    Size ks = TextRenderer.MeasureText(keys, kf);
-                    Rectangle kr = new Rectangle(26, y + 2, ks.Width + 16, rowHeight - 4);
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(62, 68, 82))) g.FillRectangle(b, kr);
-                    TextRenderer.DrawText(g, keys, kf, kr, Color.FromArgb(255, 200, 170), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-                    TextRenderer.DrawText(g, d.Label, Font, new Rectangle(250, y, Width - 270, rowHeight), Color.White, TextFormatFlags.VerticalCenter);
-                    y += rowHeight;
-                }
-            }
-            TextRenderer.DrawText(g, "바꾸고 싶으면 설정 > 일반 > 단축키 모음", Theme.Font(9f), new Rectangle(0, Height - 34, Width, 20), Color.FromArgb(170, 176, 190), TextFormatFlags.HorizontalCenter);
-        }
-    }
+    // ───────────────────────── 단축키 모음 창 (ShortcutUi.cs로 이전) ─────────────────────────
 
     // ───────────────────────── 본 창 (설정 + 트레이) ─────────────────────────
     internal sealed class WinHoldGesture
@@ -11069,10 +13153,65 @@ namespace CheokCheok
         // 설정 '캡처.WinShiftS' 에 맞춰 Win+Shift+S 가로채기를 켜고 끔
         void SyncSnipKey()
         {
-            bool want = Store.GetBool("캡처.WinShiftS", false) && FeatureSwitch.On("screen");
+            bool want = SnipKeyUi.Active;
             if (want && snipKey == null)
-                snipKey = new SnipKeyOverride(delegate { try { BeginInvoke((Action)delegate { StartCapture(CapMode.SaveCopy); }); } catch (InvalidOperationException) { } });
+                snipKey = new SnipKeyOverride(delegate { try { BeginInvoke((Action)SnipKeyPressed); } catch (InvalidOperationException) { } });
             else if (!want && snipKey != null) { snipKey.Dispose(); snipKey = null; }
+            LayoutHome();   // 홈의 칩도 같이 보이거나 숨어요
+        }
+
+        NotifyKeyOverride notifyKey;
+        // 설정 '알림.WinN' 에 맞춰 Win+N 가로채기를 켜고 끔
+        void SyncNotifyKey()
+        {
+            bool want = NotifyKeyOverride.Active;
+            if (want && notifyKey == null)
+                notifyKey = new NotifyKeyOverride(delegate { try { BeginInvoke((Action)NotifyKeyPressed); } catch (InvalidOperationException) { } });
+            else if (!want && notifyKey != null) { notifyKey.Dispose(); notifyKey = null; }
+        }
+
+        // Windows 알림 창 대신 척척의 '알리미' 칸을 열어요(무시면 아무것도 안 함). 설정 창이 떠 있으면 그 창만 앞으로
+        void NotifyKeyPressed()
+        {
+            if (NotifyKeyOverride.Mode == NotifyKeyOverride.Ignore) return;
+            if (settingsWindow != null) { settingsWindow.Activate(); return; }
+            ShowList(3);
+        }
+
+        SnipKeyCard snipCard;
+        SnipKeyNotice snipNotice;
+        void SnipKeyPressed() { StartCapture(CapMode.SaveCopy, ShowSnipNoticeOnce); }
+
+        // 처음 한 번만: 찍는 화면이 닫힌 뒤에 띄워 캡처에 안 섞여요
+        void ShowSnipNoticeOnce()
+        {
+            if (quitting || Store.GetBool(SnipKeyUi.SeenKey, false)) return;
+            SettingsDraft.Outside(delegate { Store.SetBool(SnipKeyUi.SeenKey, true); });
+            snipNotice = new SnipKeyNotice(TurnOffSnipKey);
+            snipNotice.Show();
+        }
+
+        void TurnOffSnipKey()
+        {
+            SettingsDraft.Outside(delegate { Store.SetBool(SnipKeyUi.Key, false); });
+            SyncSnipKey();
+            if (snipCard != null && !snipCard.IsDisposed) snipCard.Checked = false;
+            Toast.Show("원래 Windows 캡처 도구로 돌렸어요.\n다시 켜려면 설정 > 화면 도구 맨 위 스위치를 켜세요.");
+        }
+
+        void AddSnipKeyCard(SettingsForm f)
+        {
+            SnipKeyCard card = snipCard = new SnipKeyCard(Store.GetBool(SnipKeyUi.Key, SnipKeyUi.DefaultOn));
+            f.Draft.Default(SnipKeyUi.Key, SnipKeyUi.DefaultOn ? "1" : "0");
+            card.CheckedChanged += delegate
+            {
+                if (card.Checked == Store.GetBool(SnipKeyUi.Key, SnipKeyUi.DefaultOn)) return;
+                SettingsDraft.Outside(delegate { Store.SetBool(SnipKeyUi.Key, card.Checked); });   // [저장]을 기다리지 않고 바로
+                SyncSnipKey();
+            };
+            f.AddReset(delegate { Store.SetBool(SnipKeyUi.Key, SnipKeyUi.DefaultOn); SyncSnipKey(); }, null);
+            f.Tips.SetToolTip(card, "언제: 손에 익은 Win+Shift+S로 척척 캡처를 쓰고 싶을 때.\n어떻게: 누르면 [저장] 없이 바로 저장·적용돼요. 척척이 켜져 있을 때만 바뀌어요.");
+            f.AddControl(card);
         }
 
         private void EnableWinGuide()
@@ -11149,10 +13288,11 @@ namespace CheokCheok
         {
             Anim.Busy = delegate { return macro.Playing; };
             allowShow = !startHidden;
-            Text = "척척 도우미";
+            Text = "척척 도우미  " + AppVersion.Label;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(900, 640); MinimumSize = new Size(760, 520);
+            ApplyFixedWindow();
             BackColor = Theme.Back; Font = Theme.Font(10f);
 
             LoadEnabledBooks();
@@ -11165,10 +13305,14 @@ namespace CheokCheok
             HelpKey.Book = delegate { return Macros; };
             HelpKey.Playing = delegate { return macro.Playing; };
             showWinGuide = Store.GetBool("윈도우키안내", true);
+            macro.Resting = OnMacroResting;
             BuildTray();
+            FormClosed += delegate { if (desktopWidget != null && !desktopWidget.IsDisposed) desktopWidget.Dispose(); };
             InitMacroSchedule();   // 매크로 예약 = 시작 알림만 (MacroSchedule.cs)
             Revive.Busy = CaptureEditForm.MacroBusy = delegate { return macro.Recording || macro.Playing; };
             if (!Quiet && Store.GetBool("다시켜기.자동", false)) Revive.Start();
+            if (!Quiet) PowerPlan.Load();   // 남은 컴퓨터 끄기 예약 이어받기(NightTools.cs)
+            if (!Quiet) Comfort.Apply();    // 켜 둔 야간 필터·커서 크게·휠 투명도(Comfort.cs)
             // 켠 뒤 잠시 뒤: 업데이트 뒤 처음이면 '새로 생긴 것' 카드 · 캡처 보관(30/90일일 때만) 정리 · 이후 6시간마다
             var lateTimer = new System.Windows.Forms.Timer { Interval = 6000 };
             lateTimer.Tick += delegate
@@ -11190,6 +13334,8 @@ namespace CheokCheok
             if (showWinGuide) EnableWinGuide();
             SyncSnipKey();
             FormClosed += delegate { if (snipKey != null) snipKey.Dispose(); };
+            SyncNotifyKey();
+            FormClosed += delegate { if (notifyKey != null) notifyKey.Dispose(); };
             // 점검용(평소엔 안 씀): CHEOK_TEST_GIF=x,y,w,h 면 켠 뒤 그 곳을 바로 녹화
             string testGif = Environment.GetEnvironmentVariable("CHEOK_TEST_GIF");
             if (!string.IsNullOrEmpty(testGif))
@@ -11271,6 +13417,7 @@ namespace CheokCheok
             base.OnHandleCreated(e);
             RegisterAll();
             if (Quiet) return;   // 점검일 때는 키보드 감시·창 지켜보기 같은 뒤 준비를 안 켬
+            BeginInvoke((Action)RefreshWidget);
             if (!allowShow && Store.GetBool("시작가볍게", true))
             {
                 // PC 켤 때(숨김 시작): 단축키만 먼저 잡고, 무거운 준비는 2초 뒤에
@@ -11293,6 +13440,8 @@ namespace CheokCheok
             if (macroTriggers != null && FeatureSwitch.On("macro")) InstallTriggers();
             if (showWinGuide) EnableWinGuide();
             RefreshConditional();
+            if (PlanConf.Get("예전설정물어봄", "0") != "1" && !Store.GetBool("첫안내본", false)) MaybeAskOldSettings();   // 12/17: 새 폴더 첫 실행이면 지난 설정부터(끝에 매크로도 물어봐요)
+            else MaybeAskOldMacros();
             if (Store.GetBool("기록자동정리", true)) { var t = new Thread(LogTrim.Run) { IsBackground = true, Priority = ThreadPriority.BelowNormal }; t.Start(); }
             if (keepTimer == null)
             {
@@ -11321,6 +13470,7 @@ namespace CheokCheok
                 AutoPress.Shutdown();
                 if (autoPressForm != null && !autoPressForm.IsDisposed) autoPressForm.Close();
                 if (workTool != null) workTool.Close();
+                if (highlight != null) highlight.Close();   // 되돌리기 전에 저장을 끝내야 되돌린 설정을 안 덮어요
                 return CanRestore();
             }))
             {
@@ -11351,12 +13501,13 @@ namespace CheokCheok
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            if (!Store.GetBool("첫안내본", false))
-                BeginInvoke((Action)ShowWelcome);
+            if (!Quiet && !Store.GetBool("첫안내본", false))
+                BeginInvoke((Action)ShowFirstSetup);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            SavePlace();
             if (!quitting && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
@@ -11371,6 +13522,7 @@ namespace CheokCheok
             DisableWinGuide(); winGuideTimer.Dispose();
             alarmTimer.Dispose();
             DisposeMacroSchedule();
+            if (planRunner != null) planRunner.Dispose();
             Microsoft.Win32.SystemEvents.TimeChanged -= AlarmClockChanged;
             Microsoft.Win32.SystemEvents.PowerModeChanged -= AlarmPowerChanged;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemLookChanged;
@@ -11378,11 +13530,15 @@ namespace CheokCheok
             macro.ShutDown();
             if (keepTimer != null) keepTimer.Dispose();
             Revive.Stop();
+            PowerPlan.Stop();
             if (KeepAwake.On) KeepAwake.Set(false);
             if (workTool != null) workTool.Close();
             UnregisterAll();
             CloseClickView(); if (clickViewTimer != null) { clickViewTimer.Dispose(); clickViewTimer = null; }
             ClickDots.CloseAll();
+            CloseQuickWheel();
+            if (desktopWidget != null && !desktopWidget.IsDisposed) desktopWidget.Dispose();
+            Comfort.StopAll();
             tray.Visible = false;
             base.OnFormClosing(e);
         }
@@ -11401,9 +13557,10 @@ namespace CheokCheok
             Quit();
         }
 
-        void Quit() { quitting = true; Close(); Application.Exit(); }
+        void Quit() { CloseQuickWheel(); VisualFx.StopAll(); SaveAsk.Quitting = true; quitting = true; Close(); Application.Exit(); }
 
-        // 트레이 메뉴 맨 위: 단축키로 가장 많이 쓴 기능 3개 (설정 > 일반에서 끄기)
+        // 트레이 메뉴 맨 위: '척척 도우미 열기' 바로 아래에 가장 많이 쓴 기능 3개 (설정 > 일반에서 끄기)
+        // 단축키로 쓴 것도, 메뉴로 누른 것도 같이 세요(BuildTray 의 Use)
         void FillTrayFavorites(ContextMenuStrip m)
         {
             foreach (ToolStripItem old in m.Items.Cast<ToolStripItem>().Where(x => "fav".Equals(x.Tag)).ToArray()) { m.Items.Remove(old); old.Dispose(); }
@@ -11411,6 +13568,7 @@ namespace CheokCheok
             var top = FeatureCount.Top(12).Where(id => { var d = Hotkeys.ById(id); return d != null && !d.Digits && d.Enabled && id != "open" && MakeAction(id) != null; }).Take(3).ToList();
             if (top.Count == 0) return;
             int at = 0;
+            for (int i = 0; i < m.Items.Count; i++) if ("open".Equals(m.Items[i].Tag)) { at = i + 1; break; }
             foreach (string id in top)
             {
                 string fid = id;
@@ -11418,7 +13576,6 @@ namespace CheokCheok
                 item.Font = Theme.Bold(10f);
                 m.Items.Insert(at++, item);
             }
-            m.Items.Insert(at, new ToolStripSeparator { Tag = "fav" });
         }
 
         // ───── 트레이 ─────
@@ -11441,43 +13598,79 @@ namespace CheokCheok
             tray.Text = "척척 도우미";
             ContextMenuStrip m = new ContextMenuStrip();
             m.Font = Theme.Font(10f);
-            m.Items.Add("문장 고르기", null, delegate { OpenPhrasePicker(); });
-            m.Items.Add("빠른 실행", null, delegate { OpenRunPicker(); });
-            if (FeatureSwitch.On("run")) m.Items.Add("아침 시작 묶음", null, delegate { OpenMorning(); });
-            var shots = new ToolStripMenuItem("화면 캡처");   // 12/3 묶음3: 캡처 여섯 줄을 한 줄(아래 메뉴)로
-            shots.DropDownItems.Add("화면 캡처 (저장 + 복사)", null, delegate { StartCapture(CapMode.SaveCopy); });
-            shots.DropDownItems.Add("화면 캡처 (클립보드에만)", null, delegate { StartCapture(CapMode.ClipOnly); });
-            shots.DropDownItems.Add("화면 캡처해서 고정", null, delegate { StartCapture(CapMode.Pin); });
-            shots.DropDownItems.Add("캡처해서 글자 뽑기", null, delegate { StartCapture(CapMode.Ocr); });
+            // 12/18 item 566: 맨 위 = [척척 도우미 열기] + ★ 자주 쓰는 3개 → 묶음 6개 → ⏹ 멈춤 2줄. 아래쪽(새로 생긴 것·설정·도움말·재시작·끝내기)은 그대로
+            // 메뉴로 누른 것도 단축키와 같이 '자주 쓰는 기능' 횟수에 세요(단축키와 같은 일을 하는 줄만)
+            Func<string, Action, EventHandler> Use = (id, act) => delegate { act(); if (Counted(id)) FeatureCount.Add(id); };
+            var openItem = new ToolStripMenuItem("척척 도우미 열기", null, delegate { ShowMain(); }) { Tag = "open" };
+            openItem.Font = Theme.Bold(10f);
+            m.Items.Add(openItem);
+            m.Items.Add(new ToolStripSeparator());
+
+            var writing = new ToolStripMenuItem("글쓰기") { ToolTipText = "문장·금액·기호처럼 글을 넣을 때 써요.\n누르면 아래로 펼쳐지고, 줄마다 올려 두면 설명이 나와요." };
+            writing.DropDownItems.Add("문장 고르기", null, Use("phrase_pick", delegate { OpenPhrasePicker(); }));
+            writing.DropDownItems.Add("금액 한글로 바꾸기", null, delegate { OpenMoneyInput(IntPtr.Zero, null); });
+            writing.DropDownItems.Add("특수기호 판", null, Use("symbol_pick", delegate { OpenSymbolBoard(); }));
+            m.Items.Add(writing);
+
+            var shots = new ToolStripMenuItem("화면 캡처") { ToolTipText = "화면을 찍거나 녹화할 때 써요.\n누르면 아래로 펼쳐지고, 줄마다 올려 두면 설명이 나와요." };   // 12/3 묶음3: 캡처 여섯 줄을 한 줄(아래 메뉴)로
+            shots.DropDownItems.Add("화면 캡처 (저장 + 복사)", null, Use("capture", delegate { StartCapture(CapMode.SaveCopy); }));
+            shots.DropDownItems.Add("화면 캡처 (클립보드에만)", null, Use("capture_clip", delegate { StartCapture(CapMode.ClipOnly); }));
+            shots.DropDownItems.Add("화면 캡처해서 고정", null, Use("capture_pin", delegate { StartCapture(CapMode.Pin); }));
+            shots.DropDownItems.Add("캡처해서 글자 뽑기", null, Use("capture_ocr", delegate { StartCapture(CapMode.Ocr); }));
+            shots.DropDownItems.Add("계약서·견적서 항목 인식", null, delegate { StartCapture(CapMode.Document); });
+            shots.DropDownItems.Add("명함함 열기", null, delegate { DocumentCards.Open(); });
             shots.DropDownItems.Add("움직임 녹화 (ESC로 끝)", null, delegate { StartCapture(CapMode.Gif); });
-            shots.DropDownItems.Add("긴 화면 캡처 (스크롤하며 이어 찍기)", null, delegate { StartCapture(CapMode.LongShot); });
-            shots.DropDownItems.Add("3초 뒤 찍기", null, delegate { DelayCapture(); });
+            shots.DropDownItems.Add("긴 화면 캡처 (스크롤하며 이어 찍기)", null, Use("capture_long", delegate { StartCapture(CapMode.LongShot); }));
+            shots.DropDownItems.Add("3초 뒤 찍기", null, Use("capture_delay", delegate { DelayCapture(); }));
+            shots.DropDownItems.Add(new ToolStripMenuItem(Comfort.MergeTitle, null, delegate { MergeForm.Open(); }) { ToolTipText = Comfort.MergeHow.Replace("· ", "") });
             m.Items.Add(shots);
-            m.Items.Add("창 배치", null, delegate { OpenWindowLayouts(); });
-            m.Items.Add("합계 검산 (엑셀)", null, delegate { SumCheckForm.Open(); });
-            var keepGroup = new ToolStripMenuItem("켜 두기");
+
+            var screen = new ToolStripMenuItem("창·화면") { ToolTipText = "열어 둔 창을 늘어놓거나 화면에 줄을 그어 짚을 때 써요.\n누르면 아래로 펼쳐지고, 줄마다 올려 두면 설명이 나와요." };
+            screen.DropDownItems.Add("창 배치", null, delegate { OpenWindowLayouts(); });
+            screen.DropDownItems.Add("형광펜", null, Use("highlight", delegate { ToggleHighlight(); }));
+            var comfort = new[] {
+                new { Key = Comfort.Night, Item = new ToolStripMenuItem(Comfort.NightTitle) { ToolTipText = Comfort.NightHow.Replace("· ", "") } },
+                new { Key = Comfort.BigCursor, Item = new ToolStripMenuItem(Comfort.CursorTitle) { ToolTipText = Comfort.CursorHow.Replace("· ", "") } },
+                new { Key = Comfort.AltFade, Item = new ToolStripMenuItem(Comfort.FadeTitle) { ToolTipText = Comfort.FadeHow.Replace("· ", "") } } };
+            foreach (var c in comfort) { string key = c.Key; c.Item.Click += delegate { Comfort.Toggle(key); if (dash != null) dash.RefreshAll(); }; screen.DropDownItems.Add(c.Item); }
+            screen.DropDownOpening += delegate { foreach (var c in comfort) c.Item.Checked = Comfort.On(c.Key); };
+            m.Items.Add(screen);
+
+            var runGroup = new ToolStripMenuItem("실행·자동") { ToolTipText = "자주 여는 것을 열거나 매크로·자동 누르기를 돌릴 때 써요.\n누르면 아래로 펼쳐지고, 줄마다 올려 두면 설명이 나와요." };
+            runGroup.DropDownItems.Add("빠른 실행", null, Use("run_pick", delegate { OpenRunPicker(); }));
+            if (FeatureSwitch.On("run")) runGroup.DropDownItems.Add("아침 시작 묶음", null, delegate { OpenMorning(); });
+            runGroup.DropDownItems.Add("매크로 실행", null, Use("macro_pick", delegate { OpenMacroPicker(); }));
+            runGroup.DropDownItems.Add("매크로 예약…", null, delegate { OpenMacroSchedule(); });
+            runGroup.DropDownItems.Add(PlanMenuText, null, delegate { OpenPlanForm(-1); });
+            runGroup.DropDownItems.Add(OldMacroMenuText, null, delegate { OpenOldMacros(); });
+            runGroup.DropDownItems.Add("조건 자동 누르기…", null, delegate { OpenAutoPress(); });
+            m.Items.Add(runGroup);
+
+            var keepGroup = new ToolStripMenuItem("켜 두기") { ToolTipText = "자리를 비워도 컴퓨터가 꺼지거나 잠기지 않게 할 때 써요.\n누르면 아래로 펼쳐지고, 줄마다 올려 두면 설명이 나와요." };
             var awakeItem = new ToolStripMenuItem("화면 꺼짐 방지", null, delegate { SetKeepAwake(!KeepAwake.On); });
             keepGroup.DropDownItems.Add(awakeItem);
             keepGroup.DropDownItems.Add("꺼진 프로그램 다시 켜기", null, delegate { ReviveForm.Open(); });
+            keepGroup.DropDownItems.Add("컴퓨터 끄기 예약…", null, delegate { PowerForm.Open(); });
             m.Items.Add(keepGroup);
-            m.Items.Add("형광펜", null, delegate { ToggleHighlight(); });
-            m.Items.Add("금액 한글로 바꾸기", null, delegate { OpenMoneyInput(IntPtr.Zero, null); });
-            m.Items.Add("매크로 실행", null, delegate { OpenMacroPicker(); });
-            m.Items.Add("매크로 예약…", null, delegate { OpenMacroSchedule(); });
-            m.Items.Add("조건 자동 누르기…", null, delegate { OpenAutoPress(); });
-            m.Items.Add("매크로 멈춤", null, delegate { macro.Stop(); });
-            m.Items.Add("⛔ 자동 누르기 모두 멈춤", null, delegate { StopAutoPress(); });
+
+            m.Items.Add("합계 검산 (엑셀)", null, delegate { SumCheckForm.Open(); });   // 공유판은 업무 도구가 이 한 줄뿐이라 묶음 없이 한 줄
+
+            m.Items.Add("⏹ 매크로 멈춤", null, delegate { macro.Stop(); });
+            m.Items.Add("⏹ 자동 누르기 모두 멈춤", null, delegate { StopAutoPress(); });
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("설정", null, delegate { ShowMain(); GeneralSettings(); });
             var helpGroup = new ToolStripMenuItem("❓ 도움말");   // 12/3 묶음3: 도움말 셋을 한 줄로
             helpGroup.DropDownItems.Add("기능 찾기 판", null, delegate { HelpForm.Open((Form)settingsWindow); });
             helpGroup.DropDownItems.Add("서식 없이 붙여넣기", null, delegate { PlainTextDropForm.Open(); });
+            helpGroup.DropDownItems.Add("서식 떼고 붙여넣기 창", null, delegate { PasteCleanForm.Open(); });
             helpGroup.DropDownItems.Add("단축키 한눈에 보기", null, delegate { ShowCheatSheet(); });
             helpGroup.DropDownItems.Add("처음 안내 다시 보기", null, delegate { ShowMain(); ShowWelcome(); });
+            helpGroup.DropDownItems.Add(AppVersion.MenuText + " (v" + AppVersion.Number + ")", null, delegate { ChangeLogForm.Open((Form)settingsWindow); });
             m.Items.Add(helpGroup);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add("척척 도우미 열기", null, delegate { ShowMain(); });
-            m.Items.Add("끝내기", null, delegate { Quit(); });   // '종료 후 재시작'은 설정 > 일반으로(12/3 묶음3)
+            // 설정 창에 안 저장한 값이 있으면 먼저 물어봐요(설정 > 일반의 같은 단추와 똑같이)
+            m.Items.Add("종료 후 재시작", null, delegate { if (settingsWindow == null || settingsWindow.IsDisposed || settingsWindow.Settle()) Restart(); });
+            m.Items.Add("끝내기", null, delegate { Quit(); });
             bool iconsReady = false;
             m.Opening += delegate
             {
@@ -11485,7 +13678,7 @@ namespace CheokCheok
                 {
                     iconsReady = true;   // 그림은 메뉴를 처음 열 때 한 번만 그려요 (켤 때 가볍게)
                     foreach (ToolStripMenuItem item in AllMenuItems(m.Items).Where(x => !"fav".Equals(x.Tag)))
-                        item.Image = UiIcon.For(item.Text, FeatureAccent.For(item.Text).OnLight, 16);
+                        item.Image = IconTile.For(item.Text, 16);
                 }
                 awakeItem.Checked = KeepAwake.On;
                 FillTrayFavorites(m);
@@ -11495,6 +13688,7 @@ namespace CheokCheok
                     if (help != null) item.ToolTipText = help.Tip;   // 단축키를 바꾸면 풍선도 따라 바뀜
                 }
             };
+            AttachExtras4(m);   // 편의 4종: 창별 도구·초보자 모드·시범 (Extras4.cs)
             tray.ContextMenuStrip = m;
             tray.DoubleClick += delegate { ShowMain(); };
             tray.Visible = !Quiet;   // 점검(화면 밖 시험)일 때는 트레이에 안 보임
@@ -11509,13 +13703,11 @@ namespace CheokCheok
 
         public void RegisterAll()
         {
-#if LINUXTEST
-            return;
-#endif
             if (Quiet) return;   // 점검(화면 밖 시험)일 때는 전역 단축키를 안 잡음
             UnregisterAll();
             RegisterKeys((id, mods, key) => Native.RegisterHotKey(Handle, id, mods | Native.MOD_NOREPEAT, key));
-            if (keyList != null) FillKeyList();
+            if (shortcutBoard != null && !shortcutBoard.IsDisposed) shortcutBoard.RefreshData();
+            if (cheat != null && !cheat.IsDisposed) cheat.Board.RefreshData();
             RefreshHints();   // 설명 글·홈 키 칩·상세 화면까지 한 번에(homeRefresh 는 이 안에서 불러요)
             lateKeysRegistered = LateKeysState();
             if (macroTriggers != null) macroTriggers.Refresh(Macros);
@@ -11524,6 +13716,12 @@ namespace CheokCheok
             {
                 uint mm; Keys kk;
                 if (Hotkeys.Parse(Hotkeys.ById(hid).Current, false, out mm, out kk)) MacroEngine.HotkeyKeys.Add((int)kk);
+            }
+            if (smartClipNotice != null)
+            {
+                string note = smartClipNotice; smartClipNotice = null;
+                if (tray != null) tray.ShowBalloonTip(6000, "척척 도우미 · 스마트 클립보드 단축키", note, ToolTipIcon.Info);
+                else Toast.Show(note);
             }
             if (hotkeyFailed.Count > 0 && tray != null)
             {
@@ -11536,7 +13734,7 @@ namespace CheokCheok
         // 단축키를 하나씩 등록하고 못 잡은 것을 적어요. register(번호, 조합, 키) = 성공 여부 (시험에서는 가짜를 넣어요)
         void RegisterKeys(Func<int, uint, uint, bool> register)
         {
-            hotkeyFailed.Clear(); hotkeyFailedDigits.Clear();
+            hotkeyFailed.Clear(); hotkeyFailedDigits.Clear(); smartClipNotice = null;
             int nextId = 1;
             foreach (HotkeyDef d in Hotkeys.All)
             {
@@ -11567,10 +13765,30 @@ namespace CheokCheok
                     Action act = MakeAction(d.Id);
                     if (act == null) continue;
                     if (register(nextId, mods, (uint)key)) { hotkeyActions[nextId] = act; hotkeyIds[nextId] = d.Id; if (FeatureSwitch.ForKey(d.Id) != null) usageHotkeys.Add(nextId); }
+                    else if (d.Id == "smart_clip" && SmartClipFallback(d, nextId, register)) { hotkeyActions[nextId] = act; hotkeyIds[nextId] = d.Id; }
                     else hotkeyFailed.Add(d.Id);
                     nextId++;
                 }
             }
+        }
+
+        // 스마트 클립보드 열기: Win+V 는 Windows 클립보드 기록이 먼저 잡고 있어 등록이 안 돼요(등록 오류 1409).
+        // 조용히 실패하지 않고 쉬운 말로 알리고, 이전엔 열기 키가 없었으니 비어 있는 Ctrl+Alt+V 로 대신 정해 둬요. Windows 설정은 건드리지 않아요.
+        internal const string SmartClipWinVNotice = "Win+V는 윈도우 기본 기능과 겹쳐 쓸 수 없어요. 다른 키를 골라 주세요";
+        internal const string SmartClipFallbackKey = "Ctrl+Alt+V";
+        string smartClipNotice;
+        bool SmartClipFallback(HotkeyDef d, int id, Func<int, uint, uint, bool> register)
+        {
+            string now = d.Current;
+            uint wm; Keys wk; uint fm; Keys fk;
+            if (!Hotkeys.Parse(now, false, out wm, out wk) || (wm & Native.MOD_WIN) == 0) return false;   // Win 조합이 아니면 평소처럼 실패로 알려요
+            bool plainWinV = wk == Keys.V && (wm & ~Native.MOD_WIN) == 0;
+            if (!Hotkeys.Parse(SmartClipFallbackKey, false, out fm, out fk) || KeyCheck.Inside(d, SmartClipFallbackKey).Count > 0) return false;
+            if (!register(id, fm, (uint)fk)) return false;
+            SettingsDraft.Outside(delegate { Store.Set("단축키." + d.Id, SmartClipFallbackKey); });
+            smartClipNotice = (plainWinV ? SmartClipWinVNotice : now + "는 윈도우 기본 기능과 겹쳐 쓸 수 없어요. 다른 키를 골라 주세요")
+                + "\n지금은 " + SmartClipFallbackKey + "로 열려요. 설정 > 일반 > '단축키 모음'에서 바꿀 수 있어요.";
+            return true;
         }
 
         Action MakeDigitAction(string id, int slot)
@@ -11589,12 +13807,16 @@ namespace CheokCheok
                 case "phrase_pick": return OpenPhrasePicker;
                 case "quick_memo": return OpenQuickMemo;
                 case "text_tools": return OpenTextTools;
+                case "hangul_fix": return HangulFix.Run;
+                case "paste_plain": return delegate { PasteClean.Run(); };
+                case "symbol_pick": return OpenSymbolBoard;
                 case "phrase_search": return OpenPhraseSearch;
                 case "phrase_save": return OpenPhraseSave;
                 case "run_pick": return OpenRunPicker;
                 case "win_top": return ToggleWindowTop;
                 case "win_dim": return ToggleWindowDim;
                 case "win_monitor": return MoveWindowMonitor;
+                case "win_side": return SideBySideWindows;
                 case "capture": return delegate { StartCapture(CapMode.SaveCopy); };
                 case "capture_clip": return delegate { StartCapture(CapMode.ClipOnly); };
                 case "capture_pin": return delegate { StartCapture(CapMode.Pin); };
@@ -11615,7 +13837,10 @@ namespace CheokCheok
                 case "macro_pick": return OpenMacroPicker;
                 case "macro_rec": return ToggleMacroRecord;
                 case "mouse_coords": return ShowMouseCoordinates;
-                case "macro_stop": return delegate { if (macro.Recording) macro.StopRecording(false); else macro.Stop(); StopAutoPress(); };
+                case "quick_wheel": return ToggleQuickWheel;
+                case "smart_clip": return OpenSmartClipboard;
+                case "magnifier": return HoldMagnifier;
+                case "macro_stop": return delegate { if (RecRing.Active) { RecRing.Cancel(); Toast.Show("녹화 준비를 취소했어요."); } if (macro.Recording) macro.StopRecording(false); else macro.Stop(); StopAutoPress(); };
             }
             return null;
         }
@@ -11631,7 +13856,7 @@ namespace CheokCheok
             if (said != null) Toast.Show(said);
         }
 
-        // 매크로의 키·자리가 바뀐 뒤: 매크로 키 감시를 새로 하고, 매크로 키에 양보하던 두 단축키(다시 열기·마지막 매크로)의
+        // 매크로의 키·자리가 바뀐 뒤: 매크로 키 감시를 새로 하고, 매크로 키에 양보하던 단축키(마지막 매크로)의
         // 실제 값이 달라졌으면 Windows 등록도 다시 해요(화면 표시와 실제 등록이 어긋나지 않게).
         void MacrosChanged()
         {
@@ -11658,7 +13883,7 @@ namespace CheokCheok
                 Action a;
                 if (hotkeyActions.TryGetValue(m.WParam.ToInt32(), out a))
                 {
-                    try { a(); if (usageHotkeys.Contains(m.WParam.ToInt32())) DailyUsage.Add(); string used; if (hotkeyIds.TryGetValue(m.WParam.ToInt32(), out used) && Counted(used)) FeatureCount.Add(used); } catch (Exception e) { Store.Log("단축키 " + e); Toast.Show("문제가 생겼어요: " + e.Message); }
+                    try { string pressed; if (dash != null && hotkeyIds.TryGetValue(m.WParam.ToInt32(), out pressed)) dash.PressKey(pressed); a(); if (usageHotkeys.Contains(m.WParam.ToInt32())) DailyUsage.Add(); string used; if (hotkeyIds.TryGetValue(m.WParam.ToInt32(), out used) && Counted(used)) FeatureCount.Add(used); } catch (Exception e) { Store.Log("단축키 " + e); Toast.Show("문제가 생겼어요: " + e.Message); }
                 }
                 return;
             }
@@ -11715,6 +13940,12 @@ namespace CheokCheok
             });
         }
 
+        void OpenSymbolBoard()
+        {
+            if (!FeatureSwitch.On("text")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
+            SymbolForm.Open();
+        }
+
         void OpenTextTools()
         {
             if (!FeatureSwitch.On("text")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
@@ -11761,8 +13992,9 @@ namespace CheokCheok
         {
             if (!FeatureSwitch.On("windows")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
             bool on;
-            Toast.Show(WindowTools.ToggleTopmost(WindowTools.Target(), out on) ?
-                (on ? "현재 창을 항상 위에 표시해요." : "현재 창의 항상 위 표시를 해제했어요.") : "현재 창의 위치를 바꾸지 못했어요.");
+            bool changed = WindowTools.ToggleTopmost(WindowTools.Target(), out on);
+            string say = changed ? (on ? "현재 창을 항상 위에 표시해요." : "현재 창의 항상 위 표시를 해제했어요.") : "현재 창의 위치를 바꾸지 못했어요.";
+            if (changed && on) Toast.Pinned(say); else Toast.Show(say);   // 효과 S: 켰을 때만 핀이 내려앉아요
         }
 
         void ToggleWindowDim()
@@ -11780,6 +14012,12 @@ namespace CheokCheok
             if (!FeatureSwitch.On("windows")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
             if (Screen.AllScreens.Length < 2) { Toast.Show("연결된 모니터가 한 대예요."); return; }
             Toast.Show(WindowTools.MoveToNext(WindowTools.Target()) ? "다음 모니터로 옮겼어요." : "현재 창을 옮기지 못했어요.");
+        }
+
+        void SideBySideWindows()
+        {
+            if (!FeatureSwitch.On("windows")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
+            Toast.Show(WindowTools.SideBySide());
         }
 
         void OpenWindowLayouts()
@@ -11805,13 +14043,20 @@ namespace CheokCheok
             menu.Show(Cursor.Position);
         }
 
-        void StartCapture(CapMode mode)
+        void StartCapture(CapMode mode, Action closed = null)
         {
             if (!FeatureSwitch.On("screen")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
+            if (mode == CapMode.Ocr || mode == CapMode.Document) OcrHybridUia.WarmUpAsync();
             Typer.WaitKeysUp();
             // 메뉴나 버튼이 사라질 틈을 조금 주고 화면을 찍음
             System.Windows.Forms.Timer t = new System.Windows.Forms.Timer { Interval = 150 };
-            t.Tick += delegate { t.Stop(); t.Dispose(); new CaptureForm(mode).Show(); };
+            t.Tick += delegate
+            {
+                t.Stop(); t.Dispose();
+                var shot = new CaptureForm(mode, CaptureForm.SourceForTest);
+                if (closed != null) shot.FormClosed += delegate { closed(); };
+                shot.Show();
+            };
             t.Start();
         }
 
@@ -11850,7 +14095,7 @@ namespace CheokCheok
             long n;
             if (s != null && Money.TryParse(s, out n) && s.Trim().Length <= 40)
             {
-                Typer.Paste(Money.Make(n));   // 고른 숫자가 바로 바뀜
+                Typer.Paste(Money.MakeForInput(n));   // 고른 숫자가 바로 바뀜
                 return;
             }
             // 고른 숫자가 없으면: 숫자를 넣는 작은 창을 띄워서 어디에 넣는지 분명히 보여 줌
@@ -11948,8 +14193,9 @@ namespace CheokCheok
         Label macroMovementNote;
         Button macroDeleteStep;
         TextBox macroName;
-        NumericUpDown macroRepeat, macroHours, macroMinutes, macroSeconds;
-        TrackBar macroSpeed; Label macroSpeedLabel, macroListLabel; Button macroListButton, macroListReset, macroListCut;
+        RepeatPicker macroRepeat;
+        NumericUpDown macroHours, macroMinutes, macroSeconds;
+        TrackBar macroSpeed; Label macroSpeedLabel;
         bool macroLoading;
 
         void OpenMacroPicker()
@@ -11985,21 +14231,220 @@ namespace CheokCheok
         {
             Macro src = Macros.Items[from];
             if (src.Steps.Count == 0) { Toast.Show("빈 매크로는 복사할 게 없어요."); return; }
-            int to = -1;
-            for (int i = 0; i < Macros.Items.Length; i++) if (Macros.Items[i].Steps.Count == 0) { to = i; break; }
+            int to = FirstEmptyMacro();
             if (to < 0) { Toast.Show("빈 자리가 없어요. 안 쓰는 매크로를 먼저 비워 주세요."); return; }
-            var copy = new Macro
+            if (!PlaceMacro(CloneMacro(src, ShownName(src, from) + " 복사"), MacroIcons.Index(from), to)) return;
+            Toast.Show("M" + Slots.Nums[to] + " 자리에 복사했어요.");
+        }
+
+        static string ShownName(Macro m, int slot) { return m.Name.Trim().Length > 0 ? m.Name : "매크로 " + Slots.Nums[slot]; }
+
+        // 단축키·마우스 버튼은 겹치지 않게 비워 둠
+        static Macro CloneMacro(Macro src, string name)
+        {
+            return new Macro
             {
-                Name = (src.Name.Trim().Length > 0 ? src.Name : "매크로 " + Slots.Nums[from]) + " 복사",
-                AppName = src.AppName, Mode = src.Mode, Repeat = src.Repeat, Speed = src.Speed, Gap = src.Gap,
-                ListFile = src.ListFile, ListSheet = src.ListSheet, ListHeader = src.ListHeader, ListEmpty = src.ListEmpty,
+                Name = name,
+                OldList = src.OldList, AppName = src.AppName, Mode = src.Mode, Repeat = src.Repeat, Speed = src.Speed, Gap = src.Gap, RepeatSeconds = src.RepeatSeconds, UntilMinute = src.UntilMinute, ControlSeparate = src.ControlSeparate,
                 Steps = src.Steps.Select(x => x.Copy()).ToList()
             };
-            Macros.Items[to] = copy;
-            Store.Set("매크로아이콘." + to, MacroIcons.Index(from).ToString());
-            Macros.SaveSteps(to); Macros.SaveMeta(); MacrosChanged();
+        }
+
+        int FirstEmptyMacro()
+        {
+            for (int i = 0; i < Macros.Items.Length; i++) if (Macros.Items[i].Steps.Count == 0) return i;
+            return -1;
+        }
+
+        // 이름을 바꾼 까닭: 회사PC v1.9.0 의 CheokPlus.dll 이 남아 있으면 'PutMacro' 를 못 찾아 스스로 빠져요(메뉴·안내 창이 두 번 생기지 않게). 예전 이름으로 되돌리지 마세요.
+        bool PlaceMacro(Macro copy, int icon, int to)
+        {
+            if (!ReplaceMacro(to, copy)) return false;
+            Store.Set("매크로아이콘." + to, icon.ToString());
+            MacrosChanged();
             macroSlot = to; FillMacroList();
-            Toast.Show("M" + Slots.Nums[to] + " 자리에 복사했어요.");
+            return true;
+        }
+
+        void ClearMacro(int slot)
+        {
+            if (MacroBusy() || RecRing.Active) return;   // 녹화 준비·녹화·실행 중에는 그 자리를 비우지 않아요(끝날 때 되살아나거나 덮어써지지 않게)
+            Macro gone = Macros.Items[slot];
+            string[] cells = null;
+            if (gone.Steps.Count > 0 && macroList != null && macroList.IsHandleCreated)
+            {
+                ListViewItem it = macroList.Items[slot]; cells = new string[it.SubItems.Count];
+                for (int c = 0; c < cells.Length; c++) cells[c] = it.SubItems[c].Text;
+            }
+            if (!ReplaceMacro(slot, new Macro())) return;
+            LastMacro.Forget(); MacrosChanged(); FillMacroList();
+            if (gone.Steps.Count > 0) { RememberDeleted(gone, slot, ShownName(gone, slot)); DeleteFx.Play(macroList, slot, cells); }   // 효과 W
+        }
+
+        // ───── 효과 W: 방금 지운 매크로 하나를 되살리기 ─────
+        Macro undoMacro; int undoSlot;
+        Panel undoBar; Label undoText; Button undoButton;
+        internal Panel UndoBar { get { return undoBar; } }   // 점검용
+        void RememberDeleted(Macro gone, int slot, string name)
+        {
+            undoMacro = gone; undoSlot = slot;
+            if (undoBar == null) return;
+            undoText.Text = "‘" + name + "’ 매크로를 삭제했어요. 방금 지운 것만 되살릴 수 있어요.";
+            undoBar.Visible = true;
+        }
+        void HideUndo() { undoMacro = null; if (undoBar != null) undoBar.Visible = false; }
+        void RestoreMacro()
+        {
+            if (undoMacro == null || MacroBusy()) return;
+            if (RecRing.Active) { Toast.Show("녹화 준비가 끝난 뒤에 되살려 주세요."); return; }
+            int to = undoSlot;   // 예약·단축키가 자리 번호를 기억하므로 꼭 원래 자리로만 되살려요
+            if (Macros.Items[to].Steps.Count != 0) { Toast.Show("원래 자리(M" + Slots.Nums[to] + ")에 다른 매크로가 있어요. 그 자리를 비운 뒤 [되살리기]를 눌러 주세요."); return; }
+            Macro back = undoMacro;
+            if (!ReplaceMacro(to, back)) return;
+            MacrosChanged(); macroSlot = to; FillMacroList(); HideUndo();
+            Toast.Show("‘" + ShownName(back, to) + "’ 매크로를 M" + Slots.Nums[to] + " 자리에 되살렸어요.");
+        }
+
+        bool ReplaceMacro(int slot, Macro next)
+        {
+            try { Macros.Replace(slot, next); return true; }
+            catch (Exception e) { Store.Log("매크로 저장 실패: " + e.Message); Toast.Show("저장하지 못해서 아무것도 바꾸지 않았어요. 다시 시도해 주세요."); return false; }
+        }
+
+        // ───── 12/13 매크로 목록 오른쪽 클릭 ─────
+        Macro copiedMacro;   // 척척이 켜져 있는 동안만 담아 둬요
+        int copiedIcon;
+        long clickUndoUid = -1;   // '단순 클릭으로 바꾸기'를 한 번 되돌릴 수 있게(바꾼 그 매크로에만)
+        List<MacroStep> clickUndoSteps;
+        string clickUndoAfter;
+
+        static string StepsText(Macro m) { return string.Join("\n", m.Steps.Select(s => s.Save()).ToArray()); }
+
+        bool MacroBusy()
+        {
+            if (!macro.Recording && !macro.Playing) return false;
+            Toast.Show("녹화나 실행을 먼저 멈춰 주세요.");
+            return true;
+        }
+
+        void CopyMacro()
+        {
+            Macro src = Macros.Items[macroSlot];
+            if (src.Steps.Count == 0) { Toast.Show("빈 매크로는 복사할 게 없어요."); return; }
+            copiedMacro = CloneMacro(src, ShownName(src, macroSlot));
+            copiedIcon = MacroIcons.Index(macroSlot);
+            Toast.Show("‘" + copiedMacro.Name + "’ 매크로를 복사했어요.\n목록에서 오른쪽 클릭 → '붙여넣기'를 누르면 「" + copiedMacro.Name + " (복사)」로 생겨요.");
+        }
+
+        // 고른 자리가 비어 있으면 거기에, 아니면 첫 빈 자리에
+        void PasteMacro()
+        {
+            if (copiedMacro == null || MacroBusy()) return;
+            int to = Macros.Items[macroSlot].Steps.Count == 0 ? macroSlot : FirstEmptyMacro();
+            if (to < 0) { Toast.Show("빈 자리가 없어요. 안 쓰는 매크로를 먼저 지워 주세요."); return; }
+            string name = copiedMacro.Name + " (복사)";
+            if (!PlaceMacro(CloneMacro(copiedMacro, name), copiedIcon, to)) return;
+            Toast.Show("M" + Slots.Nums[to] + " 자리에 「" + name + "」로 붙여넣었어요.");
+        }
+
+        void DeleteMacro()
+        {
+            if (MacroBusy()) return;
+            int slot = macroSlot;
+            if (SkinBox.Show((Form)settingsWindow ?? this, "‘" + ShownName(Macros.Items[slot], slot) + "’ 매크로를 지울까요?\n지운 뒤 바로 [되살리기]로 한 번 되돌릴 수 있어요.", "척척 도우미", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            ClearMacro(slot);
+        }
+
+        void MacroToClicks()
+        {
+            if (MacroBusy()) return;
+            int slot = macroSlot;
+            Macro m = Macros.Items[slot];
+            List<int> pairs = ClickMerge.Find(m.Steps);
+            if (pairs.Count == 0) { Toast.Show("바꿀 수 있는 누름·뗌 짝이 없어요. " + ClickMerge.Skip); return; }
+            if (SkinBox.Show((Form)settingsWindow ?? this, ClickMerge.Ask(pairs.Count), "척척 도우미", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            List<MacroStep> before = m.Steps.Select(s => s.Copy()).ToList();
+            if (!SaveClickSteps(slot, ClickMerge.Apply(m.Steps, pairs))) return;
+            clickUndoUid = Macros.Items[slot].Uid; clickUndoSteps = before; clickUndoAfter = StepsText(Macros.Items[slot]);
+            Toast.Show("클릭 " + pairs.Count + "개로 바꿨어요. 되돌리려면 목록에서 오른쪽 클릭 → '클릭 바꾸기 되돌리기'.");
+        }
+
+        bool SaveClickSteps(int slot, List<MacroStep> steps)
+        {
+            try { Macros.SaveEditedSteps(slot, steps); }
+            catch (Exception e) { Store.Log("클릭 바꾸기 저장 실패: " + e.Message); Toast.Show("저장하지 못했어요. 다시 시도해 주세요."); return false; }
+            MacrosChanged(); ShowMacro(); UpdateMacroRow(slot);
+            return true;
+        }
+
+        // 바꾼 뒤에 동작이 또 달라졌으면(편집·녹화) 덮어쓰지 않아요
+        bool CanUndoClicks(int slot) { return clickUndoUid == Macros.Items[slot].Uid && clickUndoSteps != null && StepsText(Macros.Items[slot]) == clickUndoAfter; }
+
+        void UndoClicks()
+        {
+            if (MacroBusy() || !CanUndoClicks(macroSlot)) return;
+            if (!SaveClickSteps(macroSlot, clickUndoSteps)) return;
+            clickUndoSteps = null;
+            Toast.Show("누름·뗌으로 되돌렸어요.");
+        }
+
+        // 설정을 켜고 [저장]했을 때: 이미 만든 매크로도 합칠지 한 번 물어봐요
+        void OfferLeftClicks()
+        {
+            if (MacroBusy()) return;
+            int slots = 0, pairs = 0;
+            foreach (Macro m in Macros.Items) { int n = ClickMerge.Left(m.Steps).Count; if (n > 0) { slots++; pairs += n; } }
+            if (pairs == 0) return;
+            if (SkinBox.Show((Form)settingsWindow ?? this, "이미 만든 매크로 " + slots + "개에 왼쪽 누름·뗌이 " + pairs + "쌍 있어요.\n이것도 '클릭' 한 줄로 바꿀까요?\n" + ClickMerge.Skip + " 바꾸기 전 동작은 '매크로' 폴더에 따로 남겨요.",
+                "척척 도우미", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            int done = MergeSavedLeftClicks();
+            Toast.Show("매크로 " + done + "개를 클릭 한 줄로 바꿨어요.");
+        }
+
+        // 바꾼 매크로 수. 저장하면서 원래 파일은 매크로\backup_날짜 에 남아요
+        int MergeSavedLeftClicks()
+        {
+            int done = 0;
+            for (int i = 0; i < Macros.Items.Length; i++)
+            {
+                List<int> pairs = ClickMerge.Left(Macros.Items[i].Steps);
+                if (pairs.Count > 0 && SaveClickSteps(i, ClickMerge.Apply(Macros.Items[i].Steps, pairs))) done++;
+            }
+            return done;
+        }
+
+        ContextMenuStrip BuildMacroMenu()
+        {
+            var menu = new ContextMenuStrip { Font = Theme.Font(10f) };
+            Func<string, Action, string, ToolStripMenuItem> add = delegate(string text, Action click, string tip)
+            {
+                var item = new ToolStripMenuItem(text, null, delegate { click(); }) { ToolTipText = tip };
+                menu.Items.Add(item);
+                return item;
+            };
+            add("수정", EditMacro, "이 매크로의 동작·단축키를 고쳐요('매크로 편집' 창).");
+            var del = add("삭제", DeleteMacro, "이 자리 매크로를 통째로 지워요. 먼저 한 번 물어봐요.");
+            var copy = add("복사", CopyMacro, "이 매크로를 담아 둬요. 그다음 '붙여넣기'로 빈 자리에 만들어요.");
+            var paste = add("붙여넣기", PasteMacro, "담아 둔 매크로를 「이름 (복사)」로 만들어요. 고른 자리가 비었으면 거기에, 아니면 첫 빈 자리에 넣어요.");
+            menu.Items.Add(new ToolStripSeparator());
+            var click1 = add("단순 클릭으로 바꾸기", MacroToClicks, "'버튼 누름 + 뗌'으로 녹화된 것을 모두 '클릭' 하나로 합쳐요. " + ClickMerge.Skip);
+            var back = add("클릭 바꾸기 되돌리기", UndoClicks, "방금 '단순 클릭으로 바꾸기'를 취소해요.");
+            menu.Items.Add(new ToolStripSeparator());
+            add("매크로 복제", delegate { DuplicateMacro(macroSlot); }, "바로 빈 자리에 똑같이 만들어요.");
+            menu.Items.Add(new ToolStripSeparator());
+            add(PlanMenuText, delegate { OpenPlanForm(macroSlot); }, "고른 매크로를 몇 분 뒤에 시작하고, 몇 분 뒤에 저절로 멈추게 해요.");
+            add(OldMacroMenuText, delegate { OpenOldMacros(); }, "예전 척척 폴더(data_share)에 저장한 매크로를 빈 자리로 가져와요.");
+            menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+            {
+                if (macroList.IsHandleCreated && macroList.SelectedIndices.Count == 0) { e.Cancel = true; return; }   // 빈 곳에서는 안 띄움
+                Macro m = Macros.Items[macroSlot];
+                del.Enabled = m.Steps.Count > 0 || m.Name.Length > 0;
+                copy.Enabled = m.Steps.Count > 0;
+                paste.Enabled = copiedMacro != null;
+                click1.Enabled = ClickMerge.Find(m.Steps).Count > 0;
+                back.Enabled = CanUndoClicks(macroSlot);
+            };
+            return menu;
         }
 
         void PlayMacro(int i, MacroTriggers.Press press = null)
@@ -12007,7 +14452,7 @@ namespace CheokCheok
             if (!FeatureSwitch.On("macro")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
             if (macroStarting) return;   // 시작 준비 중(무한 반복 안내창이 떠 있는 동안)에 또 누른 건 무시
             Macro m = Macros.Items[i];
-            if (!Store.GetBool("매크로단계실행", false) && press == null && m.PlaybackCount(false) == 0 && !macro.Playing && !Store.GetBool("무한반복안내본", false))
+            if (!Store.GetBool("매크로단계실행", false) && press == null && m.PlaybackCount(false) == 0 && m.Mode != MacroRepeatMode.Duration && m.Mode != MacroRepeatMode.Until && !macro.Playing && !Store.GetBool("무한반복안내본", false))
             {
                 Store.SetBool("무한반복안내본", true);
                 macroStarting = true;
@@ -12018,7 +14463,6 @@ namespace CheokCheok
             string shown = LastMacro.Shown(m, i);
             // 직접 돌린 것이 실제로 시작된 때만 '한 번 더'로 기억(목록·▶·개별 단축키·마우스 버튼 모두 · 누르고 있는 동안 도는 실행·빈 매크로·멈춤 요청은 빼요)
             bool remember = LastMacro.Remembers(m, press != null, Store.GetBool("매크로단계실행", false));
-            m.Slot = i;
             macro.Play(m, m.Name.Trim().Length > 0 ? m.Name : "매크로 " + Slots.Nums[i], this, press,
                 delegate { return macroTriggers.PhysicalModifiers != 0; }, default(IntPtr),
                 remember ? (Action)delegate { LastMacro.Remember(m, i, shown); } : null);
@@ -12037,6 +14481,7 @@ namespace CheokCheok
                 using (var editor = new MacroEditForm(current, slot))
                 {
                     editor.ChangeShortcut = delegate(HotkeyDef d) { ChangeKey(d, editor); };
+                    editor.Draft.Reverted = delegate { RegisterAll(); };
                     while (editor.ShowDialog((Form)settingsWindow ?? this) == DialogResult.OK)
                     {
                         if (macro.Recording || macro.Playing || Macros.Items[slot] != current ||
@@ -12066,11 +14511,13 @@ namespace CheokCheok
                         string ranAs = LastMacro.Conditions(current);
                         current.Hotkey = hotkey;
                         current.MouseButton = editor.MouseButton.SelectedIndex;
-                        current.Mode = (MacroRepeatMode)editor.RepeatMode.SelectedIndex;
+                        editor.Repeats.Apply(current);
+                        editor.ControlUi.Apply(current);
                         current.AppName = editor.AppName.Text.Trim();
                         LastMacro.ForgetIfChanged(current, ranAs);   // 반복 방식·대상 앱이 바뀌면 '한 번 더' 기억은 비워요
                         Store.Set("매크로아이콘." + slot, editor.IconPick.SelectedIndex.ToString());
                         Macros.SaveMeta();
+                        editor.Draft.Keep();
                         MacrosChanged();
                         ShowMacro();
                         UpdateMacroRow(slot);
@@ -12122,6 +14569,7 @@ namespace CheokCheok
             if (!FeatureSwitch.On("macro")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
             if (macro.Playing || editingMacro) return;
             if (macro.Recording) { macro.StopRecording(false); return; }
+            if (RecRing.Active) { RecRing.Cancel(); Toast.Show("녹화 준비를 취소했어요."); return; }   // 효과 A: 링이 도는 동안 한 번 더 누르면 취소
             int slot = macroSlot;
             if (!here && Macros.Items[slot].Steps.Count > 0)
             {
@@ -12132,9 +14580,10 @@ namespace CheokCheok
             }
             Typer.WaitKeysUp();
             if (Visible && WindowState != FormWindowState.Minimized) WindowState = FormWindowState.Minimized;
-            macro.StartRecording(delegate(List<MacroStep> steps)
+            Action<List<MacroStep>> recorded = delegate(List<MacroStep> steps)
             {
                 if (steps.Count == 0) { Toast.Show("녹화된 동작이 없어서 그대로 뒀어요."); return; }
+                if (Store.GetBool(ClickMerge.SettingKey, false)) steps = ClickMerge.Apply(steps, ClickMerge.Left(steps));
                 Macro m = Macros.Items[slot];
                 m.Steps = steps;
                 m.HasRemovedMovement = false;
@@ -12144,7 +14593,15 @@ namespace CheokCheok
                 MacrosChanged();
                 FillMacroList();
                 Toast.Show("'" + m.Name + "'에 동작 " + steps.Count + "개를 녹화했어요.\n" + Hotkeys.Show(Hotkeys.ById("macro_pick")) + " → " + Slots.Nums[slot] + " 을 누르면 실행돼요.");
-            });
+            };
+            // 효과 A(설정 › 움직임 › 녹화 시작 링): 켜져 있으면 커서 둘레 링이 닫힌 뒤에 녹화를 시작해요. 꺼져 있으면 예전처럼 바로 시작.
+            if (!RecRing.Start(delegate
+            {
+                // 링이 도는 사이 매크로가 돌기 시작했거나 편집창이 열렸으면 그 위에서 녹화하지 않고 알려요
+                if (macro.Playing || macro.Recording || editingMacro) { Toast.Show("다른 매크로 작업이 시작돼서 녹화를 시작하지 않았어요."); return; }
+                macro.StartRecording(recorded);
+            }, delegate { return macro.RecordingDot; }))
+                macro.StartRecording(recorded);
         }
 
         TabPage MacroPage()
@@ -12155,10 +14612,11 @@ namespace CheokCheok
             macroList.SelectedIndexChanged += delegate { if (macroList.SelectedIndices.Count > 0) { macroSlot = macroList.SelectedIndices[0]; ShowMacro(); } };
 
             Panel right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 0, 0, 0) };
-            TableLayoutPanel form = new TableLayoutPanel { Dock = DockStyle.Top, Height = 210, ColumnCount = 2, RowCount = 5 };
+            TableLayoutPanel form = new TableLayoutPanel { Dock = DockStyle.Top, Height = 216, ColumnCount = 2, RowCount = 5 };
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150)); form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             macroName = new TextBox { Width = 260 };
-            macroRepeat = new NumericUpDown { Minimum = 0, Maximum = 100000, Width = 100 };
+            macroRepeat = new RepeatPicker();
+            tips.SetToolTip(macroRepeat.Kind, "▶ 실행이나 단축키로 돌릴 때 몇 번, 언제까지 되풀이할지 골라요. 고르면 바로 저장돼요.");
             // 12/7 ⑫ 빠르기 슬라이더: 왼쪽 = 느리게(기다림 길게) · 오른쪽 = 빠르게 · 매크로마다 저장 · 그림/글자 찾는 한도 시간은 안 바뀜
             macroSpeed = new TrackBar { Minimum = 0, Maximum = MacroSpeed.Values.Length - 1, TickFrequency = 1, LargeChange = 1, Width = 180, Height = 36, Value = 2, AccessibleName = "매크로 빠르기" };
             macroSpeedLabel = new Label { AutoSize = true, ForeColor = Theme.Sub, Font = Theme.Font(9f), Padding = new Padding(4, 8, 0, 0) };
@@ -12185,52 +14643,55 @@ namespace CheokCheok
                 rowNo++;
             };
             row("이름", macroName, null);
-            row("반복 횟수", macroRepeat, "0 = 멈출 때까지 계속");
+            row("반복", macroRepeat, null);
+            // 12/9 방식마다 쓰는 법·멈추는 법 한 줄
+            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            macroRepeat.Hint.Dock = DockStyle.Fill; macroRepeat.Hint.ForeColor = Theme.Sub; macroRepeat.Hint.Font = Theme.Font(9f);
+            form.Controls.Add(macroRepeat.Hint, 1, rowNo);
+            rowNo++;
             row("빠르기", macroSpeed, null);
             ((FlowLayoutPanel)macroSpeed.Parent).Controls.Add(macroSpeedLabel);
             row("반복 사이 쉬기", gapFields, null);
-            // 12/7 ⑪ 목록 연결(엑셀·CSV 줄마다 반복)
-            macroListLabel = new Label { AutoSize = true, ForeColor = Theme.Sub, Font = Theme.Font(9f), Padding = new Padding(4, 8, 0, 0), Text = "연결 안 됨" };
-            FlowLayoutPanel listBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-            macroListButton = new Button { Text = "목록 연결…", AutoSize = true, MinimumSize = new Size(80, 28) };
-            macroListReset = new Button { Text = "처음부터", AutoSize = true, MinimumSize = new Size(70, 28) };
-            macroListCut = new Button { Text = "끊기", AutoSize = true, MinimumSize = new Size(56, 28) };
-            listBtns.Controls.AddRange(new Control[] { macroListButton, macroListReset, macroListCut, macroListLabel });
-            tips.SetToolTip(macroListButton, "엑셀·CSV 표의 줄마다 매크로를 한 번씩 돌려요. '글자 입력'에 {열이름}을 쓰면 그 줄의 값이 들어가요.");
-            tips.SetToolTip(macroListReset, "다음에 실행할 때 목록의 첫 줄부터 다시 시작해요. (멈춘 곳에서 이어하는 기록을 지워요)");
-            tips.SetToolTip(macroListCut, "목록 연결만 풀어요. 매크로 동작과 원본 파일은 그대로예요.");
-            macroListButton.Click += delegate { ConnectList(); };
-            macroListReset.Click += delegate { MacroListProgress.Save(macroSlot, 1); ShowMacro(); Toast.Show("다음엔 목록 첫 줄부터 시작해요."); };
-            macroListCut.Click += delegate
-            {
-                Macro m = Macros.Items[macroSlot];
-                m.ListFile = ""; m.ListSheet = ""; MacroListProgress.Save(macroSlot, 1);
-                Macros.SaveMeta(); ShowMacro();
-            };
-            form.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            form.Controls.Add(new Label { Text = "목록(표)", Font = Theme.Bold(10f), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, rowNo);
-            form.Controls.Add(listBtns, 1, rowNo);
-            rowNo++;
             EventHandler save = delegate
             {
                 if (macroLoading) return;
                 Macro m = Macros.Items[macroSlot];
                 string ranAs = LastMacro.Conditions(m);
-                m.Name = macroName.Text; m.Repeat = (int)macroRepeat.Value; m.Gap = (int)((macroHours.Value * 3600 + macroMinutes.Value * 60 + macroSeconds.Value) * 1000);
+                m.Name = macroName.Text; macroRepeat.Apply(m); m.Gap = (int)((macroHours.Value * 3600 + macroMinutes.Value * 60 + macroSeconds.Value) * 1000);
                 m.Speed = MacroSpeed.Values[macroSpeed.Value];
                 LastMacro.ForgetIfChanged(m, ranAs);   // 반복 횟수·빠르기·쉬는 시간이 바뀌면 '한 번 더' 기억은 비워요
                 Macros.SaveMeta(); UpdateMacroRow(macroSlot);
             };
-            macroName.TextChanged += save; macroRepeat.ValueChanged += save; macroSpeed.ValueChanged += save; macroHours.ValueChanged += save; macroMinutes.ValueChanged += save; macroSeconds.ValueChanged += save;
+            // 효과 T: 새 이름을 확정(Enter · 다른 칸으로 넘어감)하면 이름 칸 테두리가 양쪽으로 접혀요 · 이름은 글자를 칠 때마다 이미 저장돼 있어요
+            string nameAtFocus = null;
+            macroName.Enter += delegate { nameAtFocus = macroName.Text; };
+            Action confirmName = delegate
+            {
+                if (macroLoading || nameAtFocus == null || macroName.Text == nameAtFocus || macroName.Text.Trim().Length == 0) return;
+                nameAtFocus = macroName.Text; NameFoldFx.Play(macroName);
+            };
+            macroName.TextChanged += delegate { if (macroLoading && nameAtFocus != null) nameAtFocus = macroName.Text; };   // 다른 매크로를 불러오느라 바뀐 글자는 '고친 이름'이 아니에요
+            macroName.Leave += delegate { confirmName(); nameAtFocus = null; };
+            macroName.KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Enter) confirmName(); };
+            macroName.TextChanged += save; macroRepeat.Changed += save; macroSpeed.ValueChanged += save; macroHours.ValueChanged += save; macroMinutes.ValueChanged += save; macroSeconds.ValueChanged += save;
 
             FlowLayoutPanel btns = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(0, 4, 0, 7) };
             Button rec = Ui.MainButton("이 자리에 녹화", new Rectangle(0, 0, 156, 38));
             Button play = Ui.SubButton("▶ 실행", new Rectangle(0, 0, 84, 38));
             Button delStep = Ui.SubButton("고른 동작 지우기", new Rectangle(0, 0, 158, 38));
             Button clear = Ui.SubButton("매크로 비우기", new Rectangle(0, 0, 136, 38));
-            Button dup = Ui.SubButton("복사해서 새로", new Rectangle(0, 0, 136, 38));
+            Button dup = Ui.SubButton("매크로 복제", new Rectangle(0, 0, 136, 38));
             dup.Click += delegate { DuplicateMacro(macroSlot); };
-            tips.SetToolTip(dup, "이 매크로를 빈 자리에 복사해요. 단축키·마우스 버튼은 겹치지 않게 비워 둬요.");
+            tips.SetToolTip(dup, "조금만 다른 매크로를 만들 때 써요. 고른 매크로를 통째로 빈 자리에 똑같이 만들어요(목록에서 오른쪽 클릭해도 돼요). 단축키·마우스 버튼은 겹치지 않게 비워 둬요.");
+            Button later = Ui.SubButton("몇 분 뒤 실행", new Rectangle(0, 0, 146, 38));
+            later.Click += delegate { OpenPlanForm(macroSlot); };
+            tips.SetToolTip(later, "고른 매크로를 몇 분 뒤에 시작하고, 몇 분 뒤에 저절로 멈추게 해요. 끝나면 쉬었다가 다시 실행할 수도 있어요.");
+            Button old = Ui.SubButton("예전 매크로 불러오기", new Rectangle(0, 0, 196, 38));
+            old.Click += delegate { OpenOldMacros(); };
+            tips.SetToolTip(old, "예전 척척 폴더(data_share)에 저장한 매크로를 빈 자리로 가져와요. 예전 파일은 바꾸지 않아요.");
+            var listMenu = BuildMacroMenu();
+            macroList.ContextMenuStrip = listMenu;
+            macroList.Disposed += delegate { listMenu.Dispose(); };
             rec.Click += delegate
             {
                 if (Macros.Items[macroSlot].Steps.Count > 0 &&
@@ -12249,9 +14710,9 @@ namespace CheokCheok
             clear.Click += delegate
             {
                 if (SkinBox.Show((Form)settingsWindow ?? this, "이 매크로를 비울까요?", "척척 도우미", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-                Macros.Items[macroSlot] = new Macro(); Macros.SaveSteps(macroSlot); Macros.SaveMeta(); LastMacro.Forget(); MacrosChanged(); FillMacroList();
+                ClearMacro(macroSlot);
             };
-            HelpTable.Bind(rec, tips, delegate { return "누르면 창이 내려가고 녹화가 시작돼요. 끝낼 땐 화면 위 빨간 줄의 '녹화 끝' 또는 " + Hotkeys.Show(Hotkeys.ById("macro_rec")); });
+            HelpTable.Bind(rec, tips, delegate { return "누르면 창이 내려가고 녹화가 시작돼요. 끝낼 땐 화면 위 작은 알약의 '녹화 끝' 또는 " + Hotkeys.Show(Hotkeys.ById("macro_rec")); });
             HelpTable.Bind(play, tips, delegate { return "멈추려면 Esc 또는 " + Hotkeys.Show(Hotkeys.ById("macro_stop")); });
             rec.Tag = SettingsForm.MainScreenAction;
             play.Tag = SettingsForm.MainScreenAction;
@@ -12260,9 +14721,9 @@ namespace CheokCheok
             Button where = Ui.SubButton("클릭 위치 보기", new Rectangle(0, 0, 146, 38));
             where.Click += delegate { ShowClickDots(macroSlot); };
             HelpTable.Bind(where, tips, delegate { return "이 매크로가 누르는 자리를 번호 점으로 20초 보여 줘요(번호 = 아래 동작 번호).\n파랑 동그라미 왼쪽 · 주황 네모 오른쪽 · 겹 테두리 두 번 클릭. 한 번 더 누르면 닫혀요."; });
-            btns.Controls.AddRange(new Control[] { rec, play, delStep, clear, dup, edit, where });
+            btns.Controls.AddRange(new Control[] { rec, play, delStep, clear, dup, edit, where, later, old });
 
-            Label stepsHead = new Label { Text = "녹화된 동작 (여러 개를 골라서 지울 수 있어요)", Dock = DockStyle.Top, Height = 26, Font = Theme.Bold(9.5f), ForeColor = Theme.Sub };
+            Label stepsHead = new Label { Text = "녹화된 동작 · 왼쪽 매크로를 오른쪽 클릭하면 수정·삭제·복사·붙여넣기", Dock = DockStyle.Top, Height = 26, Font = Theme.Bold(9.5f), ForeColor = Theme.Sub };
             macroSteps = new ListBox { Dock = DockStyle.Fill, SelectionMode = SelectionMode.MultiExtended, Font = Theme.Font(9.5f), IntegralHeight = false };
             macroMovementNote = new Label { Text = Macro.MovementNote, Dock = DockStyle.Top, Height = 25, ForeColor = Theme.Sub };
             right.Controls.Add(macroSteps); right.Controls.Add(stepsHead); right.Controls.Add(btns); right.Controls.Add(form); right.Controls.Add(macroMovementNote);
@@ -12273,23 +14734,15 @@ namespace CheokCheok
             macroScheduleStatus = new Label { Dock = DockStyle.Top, Height = 25, ForeColor = Theme.Sub,
                 Font = Theme.Font(9.5f), Text = ScheduleLine() };
             p.Controls.Add(macroScheduleStatus);
+            undoBar = new Panel { Dock = DockStyle.Bottom, Height = 46, Visible = false, BackColor = Theme.AccentSoft, Padding = new Padding(12, 6, 8, 6) };
+            undoButton = Ui.MainButton("되살리기", new Rectangle(0, 0, 110, 32)); undoButton.Dock = DockStyle.Right; undoButton.Click += delegate { RestoreMacro(); };
+            undoText = new Label { Dock = DockStyle.Fill, ForeColor = Theme.Ink, Font = Theme.Font(10f), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+            undoBar.Controls.Add(undoText); undoBar.Controls.Add(undoButton);
+            tips.SetToolTip(undoButton, "방금 지운 매크로를 원래 자리로 되돌려요(그 자리가 비어 있어야 해요). 다른 걸 지우면 앞에 지운 건 되살릴 수 없어요.");
+            p.Controls.Add(undoBar);
             p.Controls.Add(Hint("녹화: {macro_rec}  ·  실행 판: {macro_pick}  ·  멈춤: Esc 또는 {macro_stop}.  친 키와 왼쪽·오른쪽·가운데 클릭을 기억해 다시 해 줘요(마우스 이동·휠은 안 담겨요).",
                 new Label { Dock = DockStyle.Top, Height = 40, ForeColor = Theme.Sub, Font = Theme.Font(9.5f) }));
             return p;
-        }
-
-        void ConnectList()
-        {
-            if (macro.Recording || macro.Playing) { Toast.Show("녹화나 실행을 먼저 멈춰 주세요."); return; }
-            Macro m = Macros.Items[macroSlot];
-            using (var f = new MacroListForm(m, macroSlot))
-            {
-                if (f.ShowDialog((Form)settingsWindow ?? this) != DialogResult.OK) return;
-                if (m.ListFile != f.File || m.ListSheet != f.Sheet) MacroListProgress.Save(macroSlot, 1);
-                m.ListFile = f.File; m.ListSheet = f.Sheet; m.ListHeader = f.Header; m.ListEmpty = f.OnEmpty;
-                Macros.SaveMeta(); LastMacro.Forget(); ShowMacro();
-                Toast.Show("목록을 연결했어요. '글자 입력'에 {열이름}을 쓰면 줄마다 바뀌어 들어가요.");
-            }
         }
 
         void FillMacroList()
@@ -12323,18 +14776,9 @@ namespace CheokCheok
             macroMovementNote.Visible = m.HasRemovedMovement;
             macroDeleteStep.Enabled = !m.HasRemovedMovement;
             macroName.Text = m.Name;
-            macroRepeat.Value = Math.Max(0, Math.Min(100000, m.Repeat));
-            macroRepeat.Enabled = m.Mode == MacroRepeatMode.Count;
+            macroRepeat.LoadFrom(m);
             macroSpeed.Value = MacroSpeed.StopOf(m.Speed);
             macroSpeedLabel.Text = MacroSpeed.Labels[macroSpeed.Value];
-            if (m.HasList)
-            {
-                string shownFile = Path.GetFileName(m.ListFile);
-                int next = MacroListProgress.Next(macroSlot);
-                macroListLabel.Text = shownFile + (next > 1 ? " · 다음은 " + next + "번째 줄" : " · 처음부터");
-            }
-            else macroListLabel.Text = "연결 안 됨";
-            macroListReset.Enabled = macroListCut.Enabled = m.HasList;
             int gap = Math.Max(0, Math.Min(2145599999, m.Gap));
             macroHours.Value = gap / 3600000;
             macroMinutes.Value = gap / 60000 % 60;
@@ -12395,7 +14839,6 @@ namespace CheokCheok
                     if (Native.GetForegroundWindow() != target) return "그 창이 맨 앞에 있지 않아요";
                     Macro m = Macros.Items[slot];
                     if (m.Steps.Count == 0) return "M" + Slots.Nums[slot] + " 자리에 녹화한 동작이 없어요";
-                    m.Slot = slot;
                     macro.Play(m, m.Name.Trim().Length > 0 ? m.Name : "매크로 " + Slots.Nums[slot], this, automaticTarget: target);
                     return null;
                 });
@@ -12424,7 +14867,6 @@ namespace CheokCheok
             if (quitting || editingMacro || macro.Recording || macro.Playing || Native.GetForegroundWindow() != target) return;
             Macro candidate = Macros.Items[slot];
             if (candidate.Steps.Count == 0) return;
-            candidate.Slot = slot;
             macro.Play(candidate, candidate.Name.Trim().Length > 0 ? candidate.Name : "매크로 " + Slots.Nums[slot],
                 this, automaticTarget: target);
         }
@@ -12514,7 +14956,7 @@ namespace CheokCheok
                 string key = AlarmKey(now, i, a);
                 if (firedToday.Contains(key)) continue;
                 firedToday.Add(key);
-                if (a.Repeat == "한번") { a.On = false; changed = true; }
+                if (a.Repeat == "한번") { a.On = false; changed = true; if (Alarms.Held) OnceFiredOnDisk(a); }
                 FireAlarm(a);
             }
             for (int i = snoozes.Count - 1; i >= 0; i--)
@@ -12581,23 +15023,41 @@ namespace CheokCheok
                 else GeneralSettings();
                 SyncNav();
             };
-            tips.SetToolTip(nav, "홈 · 내 목록(문장·빠른 실행·매크로) · 알림 · 설정");
+            string[] navIcons = { "home", "list", "bell", "gear" };
+            Color[] navColors = { IconTile.Teal, IconTile.Coral, IconTile.Amber, IconTile.Gray };
+            string[] navWhen = { "홈: 무엇을 할지 고를 때", "내 목록: 저장한 문장·빠른 실행·매크로를 고칠 때", "알림: 잊으면 안 되는 시각을 적어 둘 때", "설정: 척척이 움직이는 방식을 바꿀 때" };
+            nav.TileOf = i => IconTile.Get(navIcons[i], navColors[i], 26);
+            nav.HoverChanged += i => tips.SetToolTip(nav, i >= 0 && i < navWhen.Length ? navWhen[i] : "");
+            tips.SetToolTip(nav, navWhen[0]);
 
-            Controls.Add(tabs);
-            Controls.Add(listStripHost);
-            Controls.Add(nav);
+            ApplyHomePlanNav();
+            if (DashOn) BuildDash();   // 12/19 새 대시보드 틀(설정 > 화면 꾸미기에서 끌 수 있어요)
+            else { Controls.Add(tabs); Controls.Add(listStripHost); Controls.Add(nav); }
             SyncNav();
+            // 716: 켜자마자 마지막에 쓴 화면(문장·빠른 실행·알림·매크로)을 보여줘요. 설정에서 끌 수 있어요.
+            if (Store.GetBool("마지막화면열기", true))
+            {
+                int lastTab;
+                if (int.TryParse(Store.Get("마지막화면", "0"), out lastTab) && lastTab > 0 && lastTab < tabs.TabPages.Count)
+                {
+                    // 탭 손잡이가 아직 없을 땐 '고른 탭 바뀜' 알림이 안 오므로 직접 채우고 막대도 맞춰요
+                    try { tabs.SelectedIndex = lastTab; PopulatePage(tabs.SelectedTab); } catch { }
+                    SyncNav();
+                }
+            }
         }
 
         void SyncNav()
         {
             if (nav == null || tabs == null) return;
+            if (dash != null && !dashQuiet) dash.SyncFromTabs();
             int t = tabs.SelectedIndex;
             int li = Array.IndexOf(ListPages, t);
             if (li >= 0) { lastListPage = t; listStrip.Selected = li; listStrip.Invalidate(); }
             listStripHost.Visible = li >= 0;
             nav.Selected = t <= 0 ? 0 : (li >= 0 ? 1 : 2);
             nav.Invalidate();
+            if (t >= 0 && Store.Get("마지막화면", "0") != t.ToString()) Store.Set("마지막화면", t.ToString());   // 716: 다음에 켤 때 이 화면부터
         }
 
         // 화면 꾸미기 설정을 바로 적용해요
@@ -12608,6 +15068,8 @@ namespace CheokCheok
             Motion.Apply();
             if (Theme.WantDark() != Theme.Dark) { Toast.Show(Theme.WantDark() ? "어두운 모드로 다시 켤게요" : "밝은 모드로 다시 켤게요"); Restart(); return; }
             nav.Accent = Theme.AccentText; listStrip.Accent = Theme.AccentText;
+            if (dash != null) dash.ApplyTheme();
+            ApplyHomePlanNav();
             nav.Invalidate(); listStrip.Invalidate();
             BuildHomeContent();
         }
@@ -12687,8 +15149,10 @@ namespace CheokCheok
             };
             FillPhraseGrid();
             p.Controls.Add(phraseGrid);
-            p.Controls.Add(Tip("A줄은 " + Hotkeys.Show(Hotkeys.All[1]) + ", B줄은 " + Hotkeys.Show(Hotkeys.All[2]) + "로 바로 넣고, 모든 줄은 " +
-                Hotkeys.Show(Hotkeys.All[0]) + " 판에서 숫자로 골라 넣어요. 고친 내용은 바로 저장돼요."));
+            Label phraseTip = Tip("A줄은 " + Hotkeys.Show(Hotkeys.All[1]) + ", B줄은 " + Hotkeys.Show(Hotkeys.All[2]) + "로 바로 넣고, 모든 줄은 " +
+                Hotkeys.Show(Hotkeys.All[0]) + " 판에서 숫자로 골라 넣어요. 고친 내용은 바로 저장돼요.\n⚠ 암호·카드번호·계좌번호처럼 남이 보면 안 되는 글은 저장하지 마세요(저장 파일에 그대로 적혀요). 인사말·기관 이름 같은 글만 적어요.");
+            phraseTip.Height = (int)(104 * Theme.Zoom);   // 안내가 두 문단이라 한 줄짜리보다 높게
+            p.Controls.Add(phraseTip);
             return p;
         }
 
@@ -12801,6 +15265,7 @@ namespace CheokCheok
             foreach (KeyValuePair<Label, string> kv in liveHints) kv.Key.Text = Hotkeys.Fill(kv.Value);
             if (homeRefresh != null) homeRefresh();
             RefreshHelpHints();
+            RefreshQuickWheelIfOpen();
         }
 
         // 단축키·매크로 키가 바뀌면: 열린 설명 풍선 글과 'F1' 안내를 지금 것에 맞춤
@@ -12817,7 +15282,6 @@ namespace CheokCheok
             internal readonly Action Act, Settings;
             internal readonly string[] KeyIds;
             internal string Group = "", Extra = "";   // 홈 묶음(write·screen·repeat) · '+ 같이 있는 것' 한 줄
-            internal string Try = "";   // 홈 줄 오른쪽 버튼 글자(비우면 '지금 해보기' / '쓰는 법')
             internal bool DefaultOff;   // 홈에 처음에는 안 보임(설정 > 화면 꾸미기 > 홈에 보일 기능에서 켜요)
             internal GuideInfo(string title, string when, string steps, string btnText, Action act, string[] keyIds, Action settings)
             {
@@ -12844,15 +15308,22 @@ namespace CheokCheok
             p.Padding = Padding.Empty;
             guides.Clear();
                         guides.Add(new GuideInfo("자주 쓰는 문장 넣기", "인사말·기관 이름·특수기호처럼 자꾸 치는 글을 한 번에",
-                "① '자주 쓰는 문장' 칸에 미리 적어 둬요 (40개까지)\n② 글 쓰는 곳에서 {phrase_A}  (B줄은 {phrase_B})\n③ 번호가 기억 안 나면 {phrase_pick} → 판에서 숫자로 고르거나 글자·초성으로 찾아요\n④ 이미 적은 글은 블록으로 고른 뒤 {phrase_save} → A·B줄 자리에 저장",
+                "① '자주 쓰는 문장' 칸에 미리 적어 둬요 (40개까지)\n② 글 쓰는 곳에서 {phrase_A}  (B줄은 {phrase_B})\n③ 번호가 기억 안 나면 {phrase_pick} → 판에서 숫자로 고르거나 글자·초성으로 찾아요\n④ 이미 적은 글은 블록으로 고른 뒤 {phrase_save} → A·B줄 자리에 저장\n⚠ 단축키를 누를 때만 넣어요. 암호·카드번호·계좌번호처럼 남이 보면 안 되는 글은 저장하지 마세요(저장 파일에 그대로 적혀요).",
                 "판 열어 보기", delegate { practice.Focus(); OpenPhrasePicker(); },
                 new string[] { "phrase_pick", "phrase_A", "phrase_B", "phrase_search", "phrase_save" }, PhraseSettings) { Group = "write", Extra = "+ 저장한 문장 찾기 · 선택한 글 저장" });
+            guides.Add(new GuideInfo("클립보드", "복사한 글·링크·이미지를 다시 쓰거나 자주 쓰는 문장을 바로 넣어요.",
+                "기록을 켠 뒤 복사해요. 어디서든 {smart_clip}으로 열어서 초성으로 찾거나, 순서를 골라 연속으로 붙이고, 자주 쓰는 문장을 고정해요.",
+                "클립보드 열기", OpenSmartClipboard, new string[] { "smart_clip" }, null) { Group = "write" });
             guides.Add(new GuideInfo("빠른 실행", "자주 여는 파일·폴더·프로그램·인터넷 주소를 바로",
                 "① '빠른 실행' 칸 표 위로 파일이나 폴더를 끌어다 놓아요\n② 어디서든 {run_pick} → 숫자를 누르면 열려요\n③ 판 없이 바로 열고 싶으면 'A줄 바로 실행' 단축키를 켜요 (지금: {run_A})",
                 "판 열어 보기", OpenRunPicker,
                 new string[] { "run_pick", "run_A" }, RunSettings) { Group = "repeat", Extra = "+ A줄 바로 실행" });
+            guides.Add(new GuideInfo("원형 퀵 휠", "마우스 둘레에 원형 메뉴를 띄워 자주 쓰는 단축키·매크로를 바로 실행해요",
+                "① 어디서든 {quick_wheel}을 누르면 마우스 둘레에 원형 메뉴가 떠요\n② 휠 위에서 마우스 휠을 굴리면 다음 쪽이 나오고, 아래에 쪽 번호와 묶음 이름이 보여요\n③ 가운데는 클립보드 기록을 열어요. 설정 › 일반 › 원형 퀵 휠에서 기능을 가운데나 원하는 칸에 끌어 놓을 수 있어요",
+                "퀵 휠 열어 보기", ToggleQuickWheel,
+                new string[] { "quick_wheel" }, GeneralSettings) { Group = "repeat", Extra = "+ 즐겨찾기 · 쪽 넘기기 · 가운데 바꾸기" });
             guides.Add(new GuideInfo("화면 캡처", "보이는 화면 일부를 사진으로 찍어 메신저·한글에 붙이기",
-                "① 저장+복사 {capture}  ·  클립보드에만 {capture_clip}  ·  화면에 고정 {capture_pin}\n② 화면이 어두워지면 찍을 곳을 끌어요. 고른 곳은 밝게, 테두리로 보여요\n③ 찍는 중에도 숫자 1~6으로 방식을 바꿔요 (Enter = 마우스가 있는 모니터 전체)\n④ 고정 창은 끌어서 옮기고, 휠로 크기, 두 번 클릭하면 닫혀요",
+                "① 저장+복사 {capture}  ·  클립보드에만 {capture_clip}  ·  화면에 고정 {capture_pin}\n② 화면이 어두워지면 찍을 곳을 끌어요. 고른 곳은 밝게, 테두리로 보여요\n③ 찍는 중에도 숫자 1~7로 방식을 바꿔요(7 = 찍고 편집) (Enter = 마우스가 있는 모니터 전체)\n④ 고정 창은 끌어서 옮기고, 휠로 크기, 두 번 클릭하면 닫혀요",
                 "찍어 보기", delegate { StartCapture(CapMode.SaveCopy); },
                 new string[] { "capture", "capture_clip", "capture_pin", "capture_ocr", "capture_long", "capture_delay" }, CaptureSettings) { Group = "screen", Extra = "+ 클립보드만 · 화면에 고정 · 글자 뽑기 · 긴 화면 · 움직임 녹화 · 3초 뒤 · 편집" });
             guides.Add(new GuideInfo("형광펜 선", "화면을 보여 주며 설명할 때 중요한 곳에 줄 긋기",
@@ -12864,7 +15335,7 @@ namespace CheokCheok
                 "연습칸에 넣어 보기", delegate { practice.Focus(); Typer.Paste(SafeDate(Store.Get("날짜모양", "yyyy. M. d."))); },
                 new string[] { "date", "datetime", "date_calc" }, DateSettings) { Group = "write", Extra = "+ 날짜+시각 · 날짜 계산기" });
             guides.Add(new GuideInfo("금액 한글로 바꾸기", "공문서·계약서 금액을 '금○○원(금○○원)' 모양으로",
-                "방법 1) 글 속 숫자를 마우스로 골라(블록) {money} → 그 자리에서 바로 바뀌어요\n방법 2) 아무것도 고르지 않고 {money} → 숫자 넣는 창이 떠요. 입력칸에 숫자만 넣고 Enter\n   예: 45648646 → " + Money.Make(45648646),
+                "방법 1) 글 속 숫자를 마우스로 골라(블록) {money} → 그 자리에서 바로 바뀌어요\n방법 2) 아무것도 고르지 않고 {money} → 숫자 넣는 창이 떠요. 입력칸에 숫자만 넣고 Enter\n   예: 45648646 → " + Money.MakeForInput(45648646),
                 "숫자 넣는 창 열기", delegate { practice.Focus(); OpenMoneyInput(Handle, null); },
                 new string[] { "money", "unit_convert" }, MoneySettings) { Group = "write", Extra = "+ 숫자 단위 바꾸기" });
             guides.Add(new GuideInfo("알리미", "회의·전화·점심처럼 정한 시각에 잊지 않게",
@@ -12881,6 +15352,7 @@ namespace CheokCheok
                 new string[] { "help", "open" }, GeneralSettings) { Group = "screen", Extra = "+ 기능 찾기 판 (F1)", DefaultOff = true });   // 12/3 묶음3: 홈 오른쪽 위 '❓ 도움말'에 합침
             AddMoreGuides();   // 12/3: 홈 묶음판에 단축키로만 있던 기능도 한 줄씩(HomeBoard.cs)
             homeScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Back };
+            SmoothScroll.Attach(homeScroll);
             homeScroll.Resize += delegate { LayoutHome(); };
             p.Controls.Add(homeScroll);
             BuildHomeContent();
@@ -12890,7 +15362,7 @@ namespace CheokCheok
         static string GuideFeature(string title)
         {
             if (title == "아침 시작 묶음") return "run";
-            if (title.Contains("글 정리")) return "text";
+            if (title.Contains("글 정리") || title.Contains("바로잡기") || title.Contains("특수기호")) return "text";
             if (title.Contains("빠른 메모")) return "memo";
             if (title.Contains("창 도구")) return "windows";
             if (title.Contains("문장")) return "phrases";
@@ -12943,10 +15415,8 @@ namespace CheokCheok
             dIcon.Paint += delegate(object s, PaintEventArgs e)
             {
                 if (detailInfo == null) return;
-                Color a = Theme.Dark ? FeatureAccent.For(detailInfo.Title).OnDark : FeatureAccent.For(detailInfo.Title).OnLight;
-                PhoneUi.Look.FillRound(e.Graphics, PhoneUi.Look.Mix(a, Theme.Panel, Theme.Dark ? 0.72 : 0.84), new RectangleF(0, 0, dIcon.Width - 1, dIcon.Height - 1), 14);
-                Bitmap icon = UiIcon.For(detailInfo.Title, a, (int)(26 * Theme.Zoom));
-                e.Graphics.DrawImage(icon, (dIcon.Width - icon.Width) / 2, (dIcon.Height - icon.Height) / 2, icon.Width, icon.Height);
+                Bitmap icon = IconTile.For(detailInfo.Title, Math.Max(16, dIcon.Width));
+                e.Graphics.DrawImage(icon, 0, 0, dIcon.Width, dIcon.Height);
             };
             dTitle = new Label { Font = Theme.Bold(16f * z), ForeColor = PhoneUi.Look.Ink, AutoEllipsis = true };
             dWhen = new Label { Font = Theme.Font(10f * z), ForeColor = PhoneUi.Look.Sub, AutoEllipsis = true };
@@ -12995,6 +15465,7 @@ namespace CheokCheok
             if (g == null) return;
             dTitle.Text = g.Title;
             dWhen.Text = "이럴 때: " + g.When;
+            tips.SetToolTip(dIcon, g.When);
             List<string> keys = new List<string>();
             foreach (string id in g.KeyIds)
             {
@@ -13058,9 +15529,8 @@ namespace CheokCheok
 
         Control Guide(string title, string when, string stepsTemplate, string btnText, Action act, string[] keyIds, Action settings)
         {
-            Color bc = SystemInformation.HighContrast ? SystemColors.Highlight : FeatureAccent.For(title).OnLight;
             Panel c = new Panel { Width = 830, Height = 134, BackColor = Theme.Panel, Margin = Padding.Empty };
-            Bitmap icon = UiIcon.For(title, bc, 20);
+            Bitmap icon = IconTile.For(title, 22);
             c.Paint += delegate(object sender, PaintEventArgs e)
             {
                 e.Graphics.DrawImageUnscaled(icon, 14, 15);
@@ -13129,6 +15599,7 @@ namespace CheokCheok
         internal void OpenSettings(SettingsGroup group, bool quickRun = false)
         {
             if (settingsWindow != null) { settingsWindow.Activate(); return; }
+            bool savedNow = false;
             using (var f = new SettingsForm(group,
                 delegate(SettingsForm window, SettingsGroup selected)
                 {
@@ -13137,20 +15608,43 @@ namespace CheokCheok
                 }, Screen.FromControl(this).WorkingArea.Size))
             {
                 settingsWindow = f;
+                f.Draft.Reverted = ReapplySettings;
+                f.FormClosing += delegate(object s, FormClosingEventArgs e) { if (e.Cancel) listAfterSettings = 0; };
                 try { f.ShowDialog(this); }
                 finally { settingsWindow = null; }
+                savedNow = f.Draft.Kept;
             }
             if (quitting) return;
+            if (savedNow) Toast.Show("설정을 저장했어요.");   // 730: [저장] 뒤에 눈에 보이는 안내
             if (showWinGuide) EnableWinGuide();
             SyncSnipKey();
+            SyncNotifyKey();
             RefreshLook();
             if (keySettingsPage != null)
             {
                 keySettingsPage.Dispose();
                 keySettingsPage = null;
-                keyList = null;
+                keyList = null; keyFilter = null; keyInfo = null; keyWarn = null; shortcutBoard = null;
             }
             if (listAfterSettings > 0) { int tab = listAfterSettings; listAfterSettings = 0; ShowList(tab); }
+        }
+
+        // [취소]로 값을 되돌린 뒤, 화면·단축키·감시에도 다시 적용
+        void ReapplySettings(ICollection<string> keys)
+        {
+            ApplyFixedWindow();
+            if (quitting) return;
+            showWinGuide = Store.GetBool("윈도우키안내", true);
+            winGesture.ShouldShow(false, false, 0);
+            if (showWinGuide) EnableWinGuide(); else { DisableWinGuide(); CloseWinGuide(); }
+            if (keys.Any(k => k.StartsWith("기능.", StringComparison.Ordinal))) ApplyFeatureStates();
+            RegisterAll();
+            RefreshConditional();
+            if (KeepAwake.On) KeepAwake.Set(true);
+            if (shortcutBoard != null && !shortcutBoard.IsDisposed) shortcutBoard.RefreshData();
+            if (cheat != null && !cheat.IsDisposed) cheat.Board.RefreshData();
+            FillPhraseGrid();
+            FillRunGrid();
         }
 
         void PhraseSettings() { OpenSettings(SettingsGroup.Phrase); }
@@ -13167,7 +15661,7 @@ namespace CheokCheok
         void AddListLink(SettingsForm f, string feature, string name, int tab)
         {
             if (!FeatureSwitch.On(feature)) return;
-            f.AddEditorButton("'내 목록'에서 " + name + " 고치기", delegate { listAfterSettings = tab; f.Close(); }, 300, feature == "macro");
+            f.AddEditorButton("'내 목록'에서 " + name + " 고치기", delegate { if (!f.Settle()) return; listAfterSettings = tab; f.Close(); }, 300, feature == "macro");
         }
         void ShowList(int tab)
         {
@@ -13201,12 +15695,22 @@ namespace CheokCheok
                         "문장을 넣을 때 잠깐 복사 기능을 빌려 써요.");
                     f.AddCheck("문장을 넣을 때 한글·영문 입력 상태 맞추기", "문장입력상태맞춤", true, null);
                     AddShortcutSetting(f, "phrase_save", "선택한 글 저장");
-                    f.AddNote("글을 드래그해 선택한 뒤 위 단축키를 눌러요. 이미 문장이 있는 자리는 바꾸기 전에 물어봐요.");
+                    f.AddNote("글을 드래그해 선택한 뒤 위 단축키를 눌러요. 이미 문장이 있는 자리는 바꾸기 전에 물어봐요.\n⚠ 암호·카드번호·계좌번호처럼 남이 보면 안 되는 글은 저장하지 마세요(저장 파일에 그대로 적혀요).");
                     f.AddHeading("문장 찾기", "\uE721", "저장한 문장을 글자나 초성으로 찾아요", "자리 번호가 기억나지 않을 때");
                     AddShortcutSetting(f, "phrase_search", "문장 검색");
                     f.AddHeading("메모·글 정리", "\uE70B", "바로 적어 두거나 고른 글을 정리해요", "받아 적거나 목록에 번호를 붙일 때");
                     AddShortcutSetting(f, "quick_memo", "빠른 메모");
                     AddShortcutSetting(f, "text_tools", "글 정리·줄 번호");
+                    AddShortcutSetting(f, "hangul_fix", "한/영 잘못 친 글 바로잡기");
+                    f.AddNote(HangulFix.HowTo);
+                    AddShortcutSetting(f, "smart_clip", "스마트 클립보드 열기");
+                    f.AddNote("언제: 복사해 둔 글 중에서 골라 붙이고 싶을 때 · 어떻게: 이 키를 누르면 클립보드 판이 떠요. Win+V는 윈도우 기본 기능과 겹쳐 쓸 수 없는 PC가 많아서, 안 되면 Ctrl+Alt+V로 대신 정해져요.");
+                    AddShortcutSetting(f, "paste_plain", "서식 떼고 붙여넣기");
+                    f.AddCheck("붙일 때 줄바꿈 정리 (빈 줄 여러 개는 한 줄로, 줄 끝 공백 지우기)", PasteClean.TidyKey, true, "끄면 줄바꿈을 그대로 둬요.");
+                    f.AddNote(PasteClean.HowTo);
+                    f.AddEditorButton("서식 떼고 붙여넣기 창 열기", PasteCleanForm.Open, 260);
+                    AddShortcutSetting(f, "symbol_pick", "특수기호 판");
+                    f.AddNote(SymbolForm.HowTo);
                     f.AddReset(RegisterAll, "저장한 문장, 그룹, 빠른 실행 목록과 메모는 그대로 두어요.");
                     break;
                 case SettingsGroup.Macro:
@@ -13218,13 +15722,21 @@ namespace CheokCheok
                         "평소처럼 클릭하고 입력한 뒤, 동작 목록을 확인하고 같은 작업을 다시 실행해요.");
                     AddListLink(f, "macro", "매크로", 4);
                     f.AddNote("마우스 이동은 녹화하지 않아요. 실행 중에는 화면 위에 진행 표시가 떠요.");
-                    f.AddNote("매크로 편집에서 반복 방식, 실행 단축키, 마우스 버튼, 사용할 앱을 정해요.");
+                    f.AddNote("반복 방식은 매크로 화면의 '반복'에서 바로 골라요. 실행 단축키, 마우스 버튼, 사용할 앱은 매크로 편집에서 정해요.");
                     f.AddHeading("녹화할 때 보이는 것", "\uE7C8", "잘 녹화되는지 화면에서 바로 봐요", "녹화가 제대로 되는지 걱정될 때");
                     f.AddDiagram(new SettingsDiagram(1) { AccessibleName = "녹화 번호 점 견본" },
                         "파란 동그라미는 왼쪽 클릭, 주황 네모는 오른쪽 클릭, 겹 테두리는 두 번 클릭이에요.");
                     f.AddCheck("녹화 중 화면에 빨간 테두리 표시", "녹화빨간테두리", true, null);
                     f.AddCheck("녹화 중 누른 자리에 번호 점 보이기", ClickDots.SettingKey, true,
                         "언제: 녹화가 잘 되고 있는지 바로 볼 때. 번호 = 동작 목록 번호 · 파랑 동그라미 왼쪽 · 주황 네모 오른쪽 · 겹 테두리 두 번 클릭. 녹화를 끝내면 사라지고, 캡처에는 안 찍혀요.");
+                    f.Draft.Default(ClickMerge.SettingKey, "0");
+                    f.AddToggle("왼쪽 누름+뗌을 클릭 한 줄로 합치기", Store.GetBool(ClickMerge.SettingKey, false), delegate(bool v)
+                    {
+                        Store.SetBool(ClickMerge.SettingKey, v);
+                        f.Draft.Later("leftclick", v ? (Action)delegate { BeginInvoke((Action)OfferLeftClicks); } : null);
+                    }, ClickMerge.Skip);
+                    f.AddReset(delegate { Store.SetBool(ClickMerge.SettingKey, false); f.Draft.Later("leftclick", null); }, null);
+                    f.AddNote("언제: 동작 목록이 '누름'·'뗌' 두 줄씩이라 길 때. 켜면 새 녹화가 클릭 한 줄로 저장되고, [저장]할 때 이미 만든 매크로도 바꿀지 물어봐요. " + ClickMerge.Skip);
                     f.AddHeading("실행 전·실행 중", "\uE768", "천천히, 하나씩 확인하며 돌려요", "처음 만든 매크로를 시험할 때");
                     f.AddCheck("실행 전 동작 목록을 3초 보여 주기", "매크로미리보기", false, null);
                     f.AddCheck("한 단계씩 실행하기", "매크로단계실행", false, "전체 수동 매크로에 적용돼요. 실행을 시작한 뒤 다음 단계 키를 누를 때마다 한 동작씩 실행해요.");
@@ -13234,7 +15746,12 @@ namespace CheokCheok
                     f.AddDiagram(new SettingsDiagram(new[] { "내가 움직임", "잠깐 멈춤", "이어서" }, new[] { "mouse", "clock", "play" }),
                         "내가 입력을 멈추고 1.5초 쉬면 매크로가 이어서 실행돼요.");
                     f.AddCheck("사람 우선 켜기", "매크로사람우선", true, "매크로와 내 손이 부딪히지 않게 해요. 내가 움직이는 동안은 기다렸다가 1.5초 쉬면 이어서 해요. (누르고 있는 동안 도는 매크로·한 단계씩 실행은 빼요)");
-                    f.AddHeading("쉬는 시간·속도", "\uE823", "동작 사이를 얼마나 쉴지 정해요", "느린 PC에서 순서가 꼬일 때");
+                    f.AddHeading("그림 설명서", "", "돌릴 때 단계마다 화면을 찍어 순서 설명서로 남겨요", "다른 사람에게 매크로 하는 일을 보여 주거나 직접 확인할 때");
+                    f.AddCheck("매크로를 돌릴 때 그림 설명서 만들기", MacroGuide.SettingKey, false,
+                        "켜 두면 매크로를 한 번 돌릴 때마다 단계별 화면(누른 자리는 빨간 동그라미)과 \"1. 여기 누르기\" 같은 글을 한 파일(.html)로 저장해요. 파일은 더블클릭하면 인터넷 창에서 열려요. 첫 바퀴만, 40장까지 남겨요. 화면이 그대로 찍히니 남에게 주기 전에 확인하세요.");
+                    f.AddFolder("저장할 폴더", MacroGuide.FolderKey, MacroGuide.Folder, "기본 폴더(data\\그림설명서)", "그림 설명서를 저장할 폴더를 골라요.", "그림 설명서가 저장된 폴더를 열어요.");
+                    f.AddNote("언제: 매크로가 어떤 순서로 무엇을 누르는지 눈으로 남기고 싶을 때. 어떻게: 위 칸을 켜고 매크로를 평소처럼 돌리면 끝나고 저장된 곳을 알려 줘요. 매크로 동작은 그대로예요.");
+                    f.AddHeading("쉬는 시간·속도","\uE823", "동작 사이를 얼마나 쉴지 정해요", "느린 PC에서 순서가 꼬일 때");
                     f.AddCheck("반복 사이에 무작위로 쉬기", "매크로무작위쉼", false, null);
                     f.AddNumber("최소 쉬는 시간 (ms)", "매크로최소쉼", 300, 0, 60000, null);
                     f.AddNumber("최대 쉬는 시간 (ms)", "매크로최대쉼", 800, 0, 60000, "두 값 사이에서 고르고, 자리별 쉬는 시간 대신 사용해요.");
@@ -13243,6 +15760,7 @@ namespace CheokCheok
                     f.AddCheck("앱 이름을 정한 매크로: 그 창이 없으면 멈추고 알리기", "매크로창없으면멈춤", true, "시작할 때와 클릭하기 직전에 확인해요.");
                     f.AddChoice("매크로 끝 소리", "소리.매크로끝", "끄기", Sounds.Names, null);
                     f.AddHeading("조건 맞으면 자동 실행", "\uE73E", "정한 조건이 되면 매크로가 혼자 시작해요", "같은 창이 뜰 때마다 같은 일을 할 때");
+                    f.Draft.Default("매크로조건사용", "0");
                     f.AddToggle("조건에 맞으면 매크로 자동 실행", Store.GetBool("매크로조건사용", false), delegate(bool on)
                     { Store.SetBool("매크로조건사용", on); RefreshConditional(); });
                     f.AddReset(delegate { Store.SetBool("매크로조건사용", false); RefreshConditional(); });
@@ -13258,10 +15776,11 @@ namespace CheokCheok
                     f.AddEditorButton("매크로 한 파일로 내보내기", delegate { PackageDialog(f, false); });
                     f.AddEditorButton("매크로 한 파일에서 가져오기", delegate { PackageDialog(f, true); });
                     f.AddReset(delegate { ResetMacroPolishShortcuts(); });
-                    f.AddReset(ResetMacroOptions, "모든 자리의 반복·속도·실행 조건을 초기화해요. 이름과 녹화한 동작은 그대로 두어요.");
+                    f.AddReset(delegate { f.Draft.Later("macro-options", ResetMacroOptions); }, "모든 자리의 반복·속도·실행 조건을 초기화해요. 이름과 녹화한 동작은 그대로 두어요.");
                     break;
                 case SettingsGroup.Screen:
                     f.AddHeading("캡처", "\uE722", "화면 일부를 찍어 저장하고 바로 붙여 넣어요", "보고서·메신저에 화면을 넣을 때", compact: true);
+                    AddSnipKeyCard(f);
                     AddCardShortcut(f, "capture", "저장 + 복사");
                     AddCardShortcut(f, "capture_clip", "복사만");
                     AddCardShortcut(f, "capture_pin", "화면에 고정");
@@ -13271,22 +15790,24 @@ namespace CheokCheok
                     f.AddFormatButtons("파일 형식", "캡처파일형식", new[] { "PNG", "JPG" }, new[] { "글자 선명", "파일 작게" });
                     f.AddCheck("찍은 뒤 작은 미리보기 보여 주기", "캡처미리보기", true, "찍은 그림을 바로 확인할 수 있게 화면에 작게 띄워요.");
                     f.AddCheck("'저장 + 복사'로 찍을 때 파일로도 저장하기", "캡처파일저장", true, "끄면 복사만 해요. Ctrl+V로 붙여 넣을 수 있어요.");
-                    f.AddCheck("캡처 뒤 편집 창 열기 (빨간 네모·화살표·번호)", "캡처뒤편집", true,
-                        "언제: 사진에 표시해서 보낼 때. 원본은 예전처럼 복사·저장하고, 표시한 그림은 편집 창의 [복사] [저장]으로 내보내요. 켜면 작은 미리보기 대신 이 창이 떠요.");
+                    f.AddCheck("캡처 뒤 편집 창 열기 (빨간 네모·화살표·번호)", "캡처뒤편집", false,
+                        "평소에는 끄고, 표시하고 싶을 때만 찍는 화면에서 7번(편집)을 누르세요. 켜면 1·2번으로 찍어도 항상 편집 창이 떠요. 원본은 먼저 복사·저장돼요.");
+                    f.AddCheck("찍는 화면에 '모자이크' 단추 보이기 (이름·번호 가릴 때)", "캡처.모자이크단추", true,
+                        "예: 명단이나 전화번호가 들어간 화면을 보낼 때 그 부분만 가려요. 안 쓰면 끄세요(M 키도 같이 꺼져요).");
+                    f.AddCheck("찍는 화면에 '3초 뒤 찍기' 단추 보이기 (펼친 메뉴 찍을 때)", "캡처.지연단추", true,
+                        "예: 오른쪽 클릭 메뉴처럼 손을 떼면 사라지는 화면을 찍을 때. 안 쓰면 끄세요(T 키도 같이 꺼져요).");
                     AddCardShortcut(f, "capture_delay", "3초 뒤 찍기");
                     f.AddNote("3초 뒤 찍기 — 언제: 메뉴를 펼친 모습처럼 누르고 있어야 보이는 화면을 찍을 때. 어떻게: 트레이 '화면 캡처 > 3초 뒤 찍기'(또는 찍는 화면에서 T) → 3·2·1 동안 화면을 준비하면 찍는 화면이 떠요.");
+                    f.AddNote("창 하나만 찍기 — 언제: 한 프로그램 창만 깔끔하게 찍을 때. 어떻게: 찍는 화면에서 마우스를 그 창 위에 두고 W를 누르면 선택 테두리가 창에 딱 붙어요 → Enter.");
+                    f.AddEditorButton("캡처 기록 보기", delegate { CaptureHistoryForm.OpenOrFocus(); });
+                    f.AddNote("캡처 기록 — 언제: 방금 찍은 캡처가 어디 저장됐는지 볼 때. 어떻게: [캡처 기록 보기]를 열어 두고 캡처하면 새 줄이 맨 위에 들어와요(척척을 켠 동안 최근 100개).");
                     f.BeginDetails("captureDetails");
                     f.AddCheck("찍을 곳을 고를 때 십자선 보여 주기", "캡처십자선", true, "찍을 범위를 맞추기 쉽게 마우스에 가로·세로 선을 표시해요.");
-                    f.AddCheck("Win + Shift + S 를 척척 캡처로 쓰기", "캡처.WinShiftS", false, "척척이 켜져 있을 때만 Windows 캡처 도구 대신 척척 캡처(저장 + 복사)가 떠요. 설정 창을 닫으면 적용돼요.");
                     f.AddChoice("캡처 소리", "소리.캡처", "끄기", Sounds.Names, null);
                     f.AddKeepChoice();
                     f.EndDetails();
-                    f.AddHeading("움직임 녹화", "\uE714", "화면 움직임을 짧은 영상으로 찍어요", "쓰는 법을 보여 주거나 오류 순간을 남길 때");
-                    f.AddChoice("움직임 녹화 최대 길이(초)", "캡처.녹화초", "10", new string[] { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" },
-                        "캡처 화면에서 5번(움직임 녹화)을 고르면 최대 이만큼 찍어요. 중간에 ESC를 누르면 바로 끝나요. Ctrl+V 하면 녹화 파일이 붙어요.");
-                    f.AddFormatButtons("움직임 녹화 파일 형식", "캡처.녹화형식", new[] { "GIF", "MP4", "AVI" },
-                        new[] { "메신저에서 움직임", "작고 선명", "어느 PC나" });
-                    f.AddCheck("녹화 끝나면 자르기 창 보여 주기", "캡처.녹화편집", true, "어디서부터 어디까지 넣을지 고른 뒤 저장·복사해요. 끄면 찍은 그대로 바로 저장해요.");
+                    f.AddHeading("화면에 고정한 캡처", "\uE718", "고정한 그림은 이렇게 다뤄요", "자료를 띄워 놓고 따라 할 때");
+                    f.AddNote("캡처를 화면에 고정하면 드래그로 옮기고, 휠로 크기를 바꾸고, 두 번 눌러 닫아요.");
                     f.AddHeading("긴 화면 캡처", "\uE74B", "내려가며 찍어서 한 장으로 이어 붙여요", "긴 웹 페이지·표를 통째로 남길 때");
                     AddCardShortcut(f, "capture_long", "긴 화면 캡처");
                     f.AddReset(delegate { Hotkeys.ResetOne(Hotkeys.ById("capture_long")); });
@@ -13297,9 +15818,17 @@ namespace CheokCheok
                         "빠를수록 금방 끝나지만, 앞 장과 겹치는 부분이 줄어서 비슷한 줄이 되풀이되는 표·흰 여백이 많은 곳은 가끔 어긋날 수 있어요. 그러면 '보통'으로 바꿔 주세요.");
                     f.AddChoice("긴 화면(자동): 한 번 내리고 기다리는 시간(밀리초)", "캡처.스크롤간격", "450", new string[] { "300", "450", "700", "1000" },
                         "캡처 화면에서 6번(긴 화면)을 고르고 내려갈 곳을 끌면, 휠로 조금씩 내리며 찍어 한 장으로 이어 붙여요. 화면이 느리게 그려지면 더 길게 해 주세요. Esc 또는 오른쪽 클릭으로 멈춰요.");
+                    f.AddHeading("움직임 녹화", "\uE714", "화면 움직임을 짧은 영상으로 찍어요", "쓰는 법을 보여 주거나 오류 순간을 남길 때");
+                    f.AddChoice("움직임 녹화 최대 길이(초)", "캡처.녹화초", "10", new string[] { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" },
+                        "캡처 화면에서 5번(움직임 녹화)을 고르면 최대 이만큼 찍어요. 중간에 ESC를 누르면 바로 끝나요. Ctrl+V 하면 녹화 파일이 붙어요.");
+                    f.AddFormatButtons("움직임 녹화 파일 형식", "캡처.녹화형식", new[] { "GIF", "MP4", "AVI" },
+                        new[] { "메신저에서 움직임", "작고 선명", "어느 PC나" });
+                    f.AddCheck("녹화 끝나면 자르기 창 보여 주기", "캡처.녹화편집", true, "어디서부터 어디까지 넣을지 고른 뒤 저장·복사해요. 끄면 찍은 그대로 바로 저장해요.");
                     f.AddHeading("글자 뽑기", "\uE8D2", "고른 곳의 글자를 읽어서 복사해요", "그림·PDF 속 글자를 옮겨 적을 때");
                     AddCardShortcut(f, "capture_ocr", "글자 뽑기", changeButton: true);
                     f.AddReset(delegate { Hotkeys.ResetOne(Hotkeys.ById("capture_ocr")); });
+                    f.AddCheck("글자 뽑을 때 방식·영역 알려 주기", "글씨뽑기방식안내", true, "언제: 글자를 뽑을 때 어떻게 뽑는지 궁금할 때 켜 두세요. 어떻게: 뽑는 동안 '방식·영역'을, 끝나면 '뽑은 방식(언어·영역·확대)' 한 줄을 알림에 같이 보여 줘요. 끄면 예전처럼 글자 수와 앞부분만 보여요. 복사되는 글자와 다른 설정은 바뀌지 않아요.");
+                    f.AddCheck("글자 뽑기: 클릭만 하면 창을 알아서 고르기", "글씨뽑기자동범위", false, "언제: 화면 속 창 하나의 글자를 통째로 뽑을 때. 어떻게: 글자 뽑기 화면에서 끌지 않고 한 번 클릭하면 마우스 아래 창이 자동으로 골라져 바로 읽어요(캡처 화면에서 W 키를 누른 것과 같아요). 일부만 뽑고 싶으면 평소처럼 끌어서 고르세요. 끄면 예전처럼 클릭만 해서는 아무 일도 안 일어나요.");
                     f.BeginDetails("ocrKoreanHelp", "한국어가 안 읽힐 때");
                     f.AddNote(OcrTools.LangHelp);
                     f.EndDetails();
@@ -13317,10 +15846,10 @@ namespace CheokCheok
                     AddShortcutSetting(f, "win_dim", "반투명");
                     if (SeveralScreens) AddShortcutSetting(f, "win_monitor", "다음 모니터");
                     AddShortcutSetting(f, "win_layout", "창 배치 되돌리기");
+                    AddShortcutSetting(f, "win_side", "두 창 나란히");
+                    f.AddNote("두 창 나란히: 언제 — 문서를 보며 다른 창에 옮겨 적을 때. 어떻게 — 나란히 놓을 두 창 중 하나를 앞에 두고 단축키를 누르면, 지금 창은 왼쪽 절반·바로 앞에 쓰던 창은 오른쪽 절반으로 맞춰져요. 창이 하나뿐이면 안내만 해요.");
                     f.AddEditorButton("창 배치 저장·관리", delegate { using (var w = new WindowLayoutForm()) w.ShowDialog(f); });
                     f.AddNumber("창 불투명도 (%)", "창불투명도", 75, 35, 95, null);
-                    f.AddHeading("화면에 고정한 캡처", "\uE718", "고정한 그림은 이렇게 다뤄요", "자료를 띄워 놓고 따라 할 때");
-                    f.AddNote("캡처를 화면에 고정하면 드래그로 옮기고, 휠로 크기를 바꾸고, 두 번 눌러 닫아요.");
                     break;
                 case SettingsGroup.Format:
                     f.AddHeading("합계 검산", "\uE8EF", "엑셀 합계가 맞는지 대신 살펴봐요", "내역서·집계표를 보내기 전에");
@@ -13330,72 +15859,102 @@ namespace CheokCheok
                     f.AddText("날짜 모양", "날짜모양", "yyyy. M. d.", delegate(string v) { return "예: " + SafeDate(v); });
                     f.AddText("날짜와 시각 모양", "날짜시각모양", "yyyy. M. d. HH:mm", delegate(string v) { return "예: " + SafeDate(v); });
                     f.AddNote("yyyy 연도 · M 월 · d 일 · MM/dd 두 자리 · ddd 요일 · HH 시 · mm 분 · tt 오전/오후");
+                    AddWorkToolSettings(f, "date_calc");   // 651: 날짜 넣기 바로 아래에 날짜 계산(날짜끼리 한데)
+                    f.AddCheck("근무일 계산에서 등록한 공휴일 빼기", "등록공휴일제외", true, null);
+                    f.AddEditorButton("공휴일 목록 편집", delegate { using (var editor = new HolidayEditForm()) editor.ShowDialog(f); });
                     f.AddHeading("금액 한글", "\uE8C7", "숫자를 한글 금액으로 바꿔요", "계약서·품의에 금액을 적을 때");
+                    f.AddCheck("금액 넣기 때 '일' 자동 붙이기 (일백·일천·일원)", "금액넣기일자동", true, null);
+                    f.AddNote("금액을 한글로 적을 때 켜 두면 금액 넣기를 쓸 때마다 '일백만', '일원'처럼 '일'이 붙어요. 끄면 바로 아래 설정을 따라요.");
                     f.AddCheck("'일백', '일천'처럼 '일' 붙이기", "금액일붙이기", false, null);
                     f.AddText("금액 모양", "금액모양", "금{숫자}원(금{한글}원)", delegate(string v) { return "예: " + Money.Make(1500000); });
                     f.AddNote("{숫자}에는 1,500,000 같은 숫자, {한글}에는 백오십만 같은 한글이 들어가요.");
                     AddWorkToolSettings(f, "unit_convert");
                     f.AddNote("전력, 전선 단면적, 원·만원·억원 단위를 바꿔요.");
-                    AddWorkToolSettings(f, "date_calc");
-                    f.AddCheck("근무일 계산에서 등록한 공휴일 빼기", "등록공휴일제외", true, null);
-                    f.AddEditorButton("공휴일 목록 편집", delegate { using (var editor = new HolidayEditForm()) editor.ShowDialog(f); });
                     AddWorkToolSettings(f, "template_fill");
                     f.AddEditorButton("공문·내역서 틀 편집", delegate { using (var editor = new TemplateEditForm()) editor.ShowDialog(f); });
                     f.AddReset(RegisterAll, "저장한 공휴일과 공문·내역서 틀은 그대로 두어요.");
                     break;
                 case SettingsGroup.Alarm:
+                    f.AddNotifyKeyChoice();
                     f.AddChoice("알림 소리", "소리.알림", "별표", Sounds.Names, "소리 없이 알림을 받으려면 ‘끄기’를 골라요.");
                     f.AddCheck("매크로 도는 동안 알림 잠깐 쉬기", "매크로중부가쉬기", true, "알림 창이 매크로 클릭을 가로채지 않게, 매크로를 돌리거나 녹화하는 동안은 30초마다 다시 보고 끝난 뒤에 띄워요.");
                     f.AddNumber("'다시 알려 줘' 간격 (분)", "다시알림분", 5, 1, 60, null);
+                    f.AddEditorButton("컴퓨터 끄기 예약 열기", PowerForm.Open);
+                    f.AddNote(PowerPlan.HowTo);
                     f.AddReset(null, "등록한 알림 일정은 그대로 두어요.");
                     if (FeatureSwitch.On("alarms")) f.AddEditors(SettingsEditor("알리미"));
                     break;
                 case SettingsGroup.General:
                     f.AddHeading("켜기·끄기", "\uE7E8", "척척을 켜고 끄는 것", "PC를 켤 때마다 알아서 켜지게 하고 싶을 때", true);
-                    f.AddToggle("컴퓨터를 켜면 자동으로 켜기", Boot.IsOn(), Boot.Set, "켜 두면 창을 띄우지 않고 시작해요.");
+                    // 자동 시작(Windows 등록)은 [저장] 때 바꿔요
+                    f.AddToggle("컴퓨터를 켜면 자동으로 켜기", Boot.IsOn() != f.Draft.Waiting("boot"),
+                        delegate(bool v) { f.Draft.Later("boot", v == Boot.IsOn() ? null : (Action)delegate { Boot.Set(v); }); }, "윈도우를 켤 때마다 척척이 알아서 켜져요. 켜 두면 창은 띄우지 않고 알림 영역(작업표시줄 오른쪽)에서 조용히 시작해요. 바꾼 뒤 [저장]을 눌러야 적용돼요.");
+                    f.AddEditorButton("위젯 설정 열기", delegate { OpenWidgetSettings(f); });
+                    f.AddCheck("켤 때 마지막에 쓴 화면 바로 열기", "마지막화면열기", true, "끄면 켤 때 항상 홈 화면부터 보여요. 켜 두면 문장·빠른 실행·알림·매크로 중 마지막에 보던 화면이 바로 열려요.");
+                    f.Draft.Default("윈도우키안내", "0");
+                    f.Draft.Default("첫안내본", "0");
+                    f.Draft.Default("트레이안내함", "0");
                     f.AddToggle("Windows 키를 길게 눌러 단축키 보기", showWinGuide, SetWinGuide);
                     f.AddReset(ResetGeneralOptions, "자동 시작을 끄고 단축키를 처음 값으로 되돌려요. 끈 기능은 모두 다시 켜져요.");
-                    f.AddGeneralActions(ShowWelcome,
-                        delegate { Process.Start("explorer.exe", "\"" + Store.Dir + "\""); }, Restart, Quit);
+                    f.AddGeneralActions(delegate { if (f.Settle()) ShowWelcome(); },
+                        delegate { Process.Start("explorer.exe", "\"" + Store.Dir + "\""); },
+                        delegate { if (f.Settle()) Restart(); }, delegate { if (f.Settle()) Quit(); });
                     f.AddHeading("켜 두기", "\uE7E8", "화면과 프로그램이 꺼지지 않게 해요", "긴 작업을 걸어 두고 자리를 비울 때");
+                    f.Draft.Default("꺼짐방지.화면", "1");
                     f.AddToggle("화면 꺼짐 방지 (지금 켜기)", KeepAwake.On, SetKeepAwake, KeepAwake.HowTo);
                     f.AddToggle("꺼짐 방지 중에 화면도 켜 두기", KeepAwake.KeepDisplay, delegate(bool v) { Store.SetBool("꺼짐방지.화면", v); if (KeepAwake.On) KeepAwake.Set(true); },
                         "끄면 컴퓨터는 안 자고 화면만 꺼져요.");
                     f.AddNote(KeepAwake.HowTo);
                     f.AddEditorButton("꺼진 프로그램 다시 켜기", ReviveForm.Open, 240);
                     f.AddNote(Revive.HowTo);
-                    f.AddHeading("기능·트레이", "\uE71D", "쓸 기능을 고르고 시계 옆 메뉴를 정해요", "안 쓰는 기능을 치우고 싶을 때");
-                    f.AddEditorButton("사용할 기능 고르기", delegate { ShowFeatureSwitch(f); });
+                    f.AddHeading("기능·트레이·단축키", "\uE71D", "쓸 기능을 고르고 시계 옆 메뉴·단축키 도움을 정해요", "안 쓰는 기능을 치우거나 단축키가 겹칠 때");   // 651: 단축키 줄도 있어 이름에 넣었어요
+                    f.AddEditorButton("사용할 기능 고르기", delegate { if (f.Settle()) ShowFeatureSwitch(f); });
                     f.AddCheck("트레이 메뉴 맨 위에 자주 쓰는 기능 3개", "트레이자주쓰는", true, "단축키로 많이 쓴 기능이 ★로 맨 위에 와요.");
                     f.AddCheck("단축키가 겹치면 빈 키 추천", "빈키추천", true, "단축키 바꾸기 창에서 안 겹치는 키를 바로 골라 줘요.");
+                    AddExtras4Settings(f);
+                    AddQuickWheelSettings(f);
                     f.AddHeading("자동 보관·되돌리기", "\uE81C", "설정·문장·매크로를 알아서 남겨 둬요", "실수로 지우거나 바꿨을 때");
                     f.AddCheck("설정·문장·매크로 자동 보관", "자동보관", true, "저장할 때마다, 그리고 척척이 켜진 날 하루 한 번씩 설정 폴더의 ‘자동보관’에 남겨요.");
-                    f.AddEditorButton("자동 보관에서 되돌리기", delegate { OpenAutoKeep(f); });
+                    f.AddEditorButton("자동 보관에서 되돌리기", delegate { if (f.Settle()) OpenAutoKeep(f); });
                     f.AddNumber("최근 변경 보관 (개)", "자동보관.최근", 30, 1, 100, "최근에 바꾼 설정·문장·매크로를 이 개수만큼 남겨요. 마지막 되돌리기 직전 자료는 한 개 더 남겨요.");
                     f.AddNumber("날짜별 보관 (일)", "자동보관.날짜", 14, 1, 90, "척척을 켠 날마다 한 번씩 보관해요. 날짜별 보관은 최근 변경 보관과 따로 세어요.");
                     f.AddNote("날짜를 골라 되돌리면 척척이 다시 켜져요. 바꾸기 직전 자료도 보관해요.");
                     f.AddHeading("파일로 옮기기·백업", "\uE8B7", "파일 하나로 저장하고 다시 불러와요", "PC를 바꾸거나 따로 챙겨 둘 때");
                     f.AddEditorButton("다른 PC로 옮기기: 내보내기", delegate { MoveDialog(f, false); });
                     f.AddEditorButton("다른 PC에서 불러오기", delegate { MoveDialog(f, true); });
+                    f.AddEditorButton(OldSettingsText, delegate { OldSettingsDialog(f); });
+                    f.AddNote("새 판을 다른 폴더에 풀어 처음 켰을 때 쓰세요. 예전 척척 폴더(data)의 설정·단축키·문장·빠른 실행·알리미를 복사해 와요. 예전 파일은 그대로 두고, 지금 내용은 먼저 백업해요.");
+
                     f.AddNote("예전에 만든 .cheokset 설정 파일도 여기서 열 수 있어요.");
                     f.AddHeading("사용 기록", "\uE9D2", "얼마나 썼는지 남기고 오래된 것은 정리해요", "자주 쓰는 기능이 궁금할 때");
                     f.AddCheck("일일 단축키 사용 기록 남기기", "일일사용기록", true, null);
                     f.AddCheck("오래된 기록 자동 정리 (켤 때)", "기록자동정리", true, "매크로 실행 기록 2,000줄 · 오류 기록 1,000줄 · 일일 사용 기록 2년치만 남겨요.");
                     f.AddEditorButton("일일 사용 기록 보기", delegate { using (var log = DailyUsage.CreateViewer()) log.ShowDialog(f); });
                     f.AddReset(delegate { foreach (var item in FeatureSwitch.Items) Store.SetBool("기능." + item.Id, true); ApplyFeatureStates(); });
-                    f.AddEditorView(delegate { return keySettingsPage ?? (keySettingsPage = KeyPage()); }, "단축키 모음");
+                    f.AddEditorView(delegate { return keySettingsPage ?? (keySettingsPage = KeyPage()); }, "단축키 모음", TakeOpenKeys());
                     break;
                 case SettingsGroup.Look:
                     f.AddHeading("화면 모양", "\uE790", "밝기·색·글자 크기를 골라요", "눈이 편한 모양을 찾을 때");
-                    f.AddNote("척척과 칸칸이 같은 규칙(색·둥근 모서리·큰 버튼)을 써요. 설정 창을 닫으면 바로 바뀌어요.");
-                    f.AddChoice("화면 모드", "화면.모드", "밝게", Theme.ModeNames, "밝게 · 어둡게 · Windows 설정 따라 — 실제 밝기가 바뀌면 설정 창을 닫을 때 척척이 다시 켜져요.");
-                    f.AddChoice("대표 색", "화면.색", "청록", PhoneUi.Look.ColorNames, "아래 탭·버튼·고른 칸 색이 바뀌어요.");
+                    f.AddNote("척척과 칸칸이 같은 규칙(색·둥근 모서리·큰 버튼)을 써요. [저장]을 누르면 바로 바뀌어요.");
+                    f.AddCheck("새 대시보드 화면 쓰기 (왼쪽 메뉴 · 큰 카드 홈 · 찾기 칸)", "화면.대시보드", true, "끄면 예전 화면(시작하기 · 문장 · 빠른 실행 · 알림 · 매크로 탭)으로 돌아가요. 다음에 척척을 켤 때부터 바뀌어요.");
+                    f.AddChoice("화면 모드", "화면.모드", Theme.DefaultMode, Theme.ModeNames, "밝게 · 어둡게 · Windows 설정 따라 — 실제 밝기가 바뀌면 [저장]할 때 척척이 다시 켜져요.");
+                    f.AddChoice("대표 색", "화면.색", Theme.DefaultColor, PhoneUi.Look.ColorNames, "아래 탭·버튼·고른 칸 색이 바뀌어요.");
+                    var skinSample = new SkinSample(f.Tips);   // 12/18 효과 H: 고른 색이 버튼·고른 칸에 바로 스며들어요
+                    f.AddControl(skinSample);
+                    f.AddPreview(skinSample.Refresh);
                     f.AddChoice("글자 크기", "화면.글자", "보통", PhoneUi.Look.SizeNames, "홈 타일과 목록 표 글자가 같이 커져요.");
-                    f.AddCheck("홈에 단축키 보이기", "화면.단축키칩", true, null);
-                    f.AddCheck("홈에 '처음이세요?' 안내 카드 보이기", "화면.처음카드", false, "처음 안내는 홈 오른쪽 위 '❓ 도움말'에도 있어요.");
+                    f.AddHeading("홈 새 배치", "\uE80F", "홈 화면 모양을 새 배치로 보거나 예전 모습으로 돌려요", "홈이 답답하거나 예전이 편할 때");
+                    f.AddCheck("윗줄 한 줄로 (인사말 · 찾기 · 마감일 · 도움말)", "화면.구상안.윗줄", true, "끄면 인사말·찾기 칸이 두 줄로 나뉘어요. 창이 좁으면 저절로 두 줄이 돼요.");
+                    f.AddCheck("기능 줄을 한 줄로 (단추 없이 눌러 실행)", "화면.구상안.줄", true, "끄면 줄마다 [실행] 단추가 있고 설명이 두 줄까지 보여요. 켜면 줄 어디든 누르면 실행되고 단축키는 오른쪽 끝에 보여요.");
+                    f.AddCheck("홈·내 목록·알림·설정 탭을 위쪽에", "화면.구상안.탭위", true, "끄면 탭이 예전처럼 창 아래쪽에 있어요.");
+                    f.AddNote("바꾼 뒤 [저장]을 누르면 바로 적용돼요. 기능·단축키·저장한 값은 그대로예요.");
                     f.AddHeading("홈에 보일 기능", "\uE80F", "홈에 어떤 칸을 보일지 골라요", "홈을 단순하게 쓰고 싶을 때");
+                    // 651: 홈에 무엇을 보일지 정하는 줄은 이 칸에 모아요(예전엔 화면 모양·홈 새 배치 칸에 흩어져 있었어요)
+                    f.AddCheck("홈에 단축키 보이기", "화면.단축키칩", true, "홈 기능 줄 옆에 그 기능의 단축키를 작게 보여 줘요. 다 외웠으면 꺼도 돼요.");
+                    f.AddCheck("홈에 '처음이세요?' 안내 카드 보이기", "화면.처음카드", false, "처음 안내는 홈 오른쪽 위 '❓ 도움말'에도 있어요.");
                     EnsureMainUi();
                     foreach (GuideInfo info in guides) f.AddCheck(info.Title, "화면.타일." + info.Title, !info.DefaultOff, null);
+                    AddVisualFxSettings(f);   // 12/19: 시각 연출 4종(VisualFx.cs)
                     AddMotionSettings(f);   // 12/3: 움직임 고르기(HomeBoard.cs)
                     break;
             }
@@ -13404,24 +15963,45 @@ namespace CheokCheok
 
         void ShowFeatureSwitch(SettingsForm owner)
         {
-            using (var form = new Form { Text = "사용할 기능", ClientSize = new Size(395, 443), Font = Theme.Font(10f), StartPosition = FormStartPosition.CenterParent })
+            using (var form = new Form { Text = "사용할 기능", ClientSize = new Size(395, 560), Font = Theme.Font(10f), StartPosition = FormStartPosition.CenterParent })
             {
                 var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
                     AutoScroll = true, Padding = new Padding(13) };
                 var values = new Dictionary<string, CheckBox>();
-                foreach (var feature in FeatureSwitch.Items)
+                // 651: 설정 왼쪽 목록과 같은 묶음 이름으로 나눠 보여요(무엇이 어디 설정인지 바로 알게)
+                flow.Controls.Add(new Label { Text = "끈 기능은 홈·트레이·단축키에서 빠져요. 저장한 문장·매크로는 그대로 남고, 다시 켜면 돌아와요.",
+                    AutoSize = true, MaximumSize = new Size(350, 0), ForeColor = Theme.Sub, Font = Theme.Font(9f), Margin = new Padding(3, 0, 3, 6) });
+                var sections = new[] {
+                    new { Name = "문장 넣기", Ids = new[] { "phrases", "memo", "text", "run" } },
+                    new { Name = "매크로", Ids = new[] { "macro" } },
+                    new { Name = "화면 도구", Ids = new[] { "screen", "highlight", "windows" } },
+                    new { Name = "날짜·금액·계산", Ids = new[] { "format" } },
+                    new { Name = "알리미", Ids = new[] { "alarms" } } };
+                Action<FeatureSwitch.Item> addBox = delegate(FeatureSwitch.Item feature)
                 {
-                    var box = new CheckBox { Text = feature.Label, AutoSize = true, Checked = FeatureSwitch.On(feature.Id) };
+                    var box = new CheckBox { Text = feature.Label, AutoSize = true, Checked = FeatureSwitch.On(feature.Id), Margin = new Padding(14, 2, 3, 2) };
                     values.Add(feature.Id, box); flow.Controls.Add(box);
+                };
+                foreach (var section in sections)
+                {
+                    flow.Controls.Add(new Label { Text = section.Name, AutoSize = true, Font = Theme.Bold(10f), ForeColor = Theme.Ink, Margin = new Padding(3, 10, 3, 2) });
+                    foreach (string id in section.Ids)
+                        foreach (var feature in FeatureSwitch.Items) if (feature.Id == id) addBox(feature);
                 }
+                foreach (var feature in FeatureSwitch.Items) if (!values.ContainsKey(feature.Id)) addBox(feature);   // 묶음에 없는 새 기능도 빠지지 않게
                 var save = Ui.MainButton("저장", new Rectangle(0, 0, 90, 38)); save.Dock = DockStyle.Bottom;
-                save.Click += delegate
+                Func<bool> apply = delegate
                 {
                     foreach (var item in values)
                         if (FeatureSwitch.On(item.Key) != item.Value.Checked) Store.SetBool("기능." + item.Key, item.Value.Checked);
-                    ApplyFeatureStates(); form.Close();
+                    ApplyFeatureStates(); return true;
                 };
-                form.Controls.Add(flow); form.Controls.Add(save); form.ShowDialog(owner);
+                save.Click += delegate { apply(); form.DialogResult = DialogResult.OK; form.Close(); };
+                form.Controls.Add(flow);
+                Button cancel = SaveAsk.Footer(form, save);
+                SaveAsk.Attach(form, cancel, delegate { return values.Any(item => FeatureSwitch.On(item.Key) != item.Value.Checked); }, apply);
+                Soft.Skin(form);   // 651: 어두운 모드에서도 묶음 제목·설명이 보이게 바탕까지 스킨
+                form.ShowDialog(owner);
             }
         }
 
@@ -13433,6 +16013,7 @@ namespace CheokCheok
 
         void PackageDialog(SettingsForm owner, bool read)
         {
+            if (!owner.Settle()) return;
             if (read && (macro.Recording || macro.Playing || editingMacro))
             { Toast.Show("매크로 실행이나 편집을 먼저 끝내 주세요."); return; }
             using (FileDialog dialog = read ? (FileDialog)new OpenFileDialog() : new SaveFileDialog())
@@ -13463,6 +16044,7 @@ namespace CheokCheok
         // 설정 + 자주 쓰는 문장(그룹 포함)·빠른 실행 목록·알리미를 .cheokall 파일 하나로 옮겨요.
         void MoveDialog(SettingsForm owner, bool read)
         {
+            if (!owner.Settle()) return;
             using (FileDialog dialog = read ? (FileDialog)new OpenFileDialog() : new SaveFileDialog())
             {
                 dialog.Filter = "척척 도우미 옮기기 파일 (*.cheokall)|*.cheokall";
@@ -13551,7 +16133,8 @@ namespace CheokCheok
 
         void ResetGeneralOptions()
         {
-            if (Boot.IsOn()) Boot.Set(false);
+            if (settingsWindow != null) settingsWindow.Draft.Later("boot", Boot.IsOn() ? (Action)delegate { Boot.Set(false); } : null);
+            else if (Boot.IsOn()) Boot.Set(false);
             SetWinGuide(true);
             Store.SetBool("첫안내본", false);
             Store.SetBool("트레이안내함", false);
@@ -13585,8 +16168,9 @@ namespace CheokCheok
             {
                 string ranAs = LastMacro.Conditions(m);
                 m.Mode = initial.Mode; m.Repeat = initial.Repeat; m.Speed = initial.Speed; m.Gap = initial.Gap;
+                m.RepeatSeconds = initial.RepeatSeconds; m.UntilMinute = initial.UntilMinute; m.ControlSeparate = initial.ControlSeparate;
                 m.Hotkey = initial.Hotkey; m.MouseButton = initial.MouseButton; m.AppName = initial.AppName;
-                m.ListFile = initial.ListFile; m.ListSheet = initial.ListSheet; m.ListHeader = initial.ListHeader; m.ListEmpty = initial.ListEmpty;
+                m.OldList = initial.OldList;
                 LastMacro.ForgetIfChanged(m, ranAs);
             }
             Store.SetBool("무한반복안내본", false);
@@ -13597,11 +16181,64 @@ namespace CheokCheok
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (dash != null && dash.HandleKey(keyData)) return true;   // Ctrl+K = 찾기 칸(이 창 안에서만)
             if (keyData == Keys.F1 && HelpKey.F1Opens()) { HelpForm.Open(null); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
         // ───── 처음 안내 / 단축키 모음 ─────
+        WidgetWindow desktopWidget;
+
+        internal void RefreshWidget()
+        {
+            if (desktopWidget == null && Store.GetBool(WidgetOptions.Enabled, false))
+                desktopWidget = new WidgetWindow(RunWidgetItem, WidgetShortcut, false);
+            else if (desktopWidget != null && !desktopWidget.IsDisposed)
+                desktopWidget.Reload();
+        }
+
+        internal void OpenWidgetSettings(IWin32Window owner = null)
+        {
+            using (var widget = new WidgetSettings(RefreshWidget))
+                widget.ShowDialog(owner ?? (Form)settingsWindow ?? this);
+        }
+
+        static string WidgetShortcut(string id)
+        {
+            HotkeyDef key = Hotkeys.ById(id);
+            return key == null ? "" : Hotkeys.Show(key);
+        }
+
+        void RunWidgetItem(string id)
+        {
+            if (id == "off") { Store.SetBool(WidgetOptions.Enabled, false); RefreshWidget(); return; }
+            if (id == "tools")
+            {
+                ShowMain();
+                if (dash != null) { dash.ShowPage(DashShell.PHome); return; }
+                if (tabs != null) { tabs.SelectedIndex = 0; ShowHomeTiles(); SyncNav(); }
+                return;
+            }
+            if (id == "capture" || id == "capture_ocr")
+            {
+                if (!FeatureSwitch.On("screen")) { Toast.Show("설정에서 이 기능을 켜 주세요."); return; }
+                if (desktopWidget != null && !desktopWidget.IsDisposed) desktopWidget.Suppress(true);
+                StartCapture(id == "capture" ? CapMode.SaveCopy : CapMode.Ocr,
+                    delegate { if (desktopWidget != null && !desktopWidget.IsDisposed) desktopWidget.Suppress(false); });
+                return;
+            }
+            Action action = MakeAction(id);
+            if (action != null) action();
+        }
+
+        void ShowFirstSetup()
+        {
+            DialogResult result;
+            using (var card = new FirstSetupCard()) result = card.ShowDialog(this);
+            if (result == DialogResult.OK) Store.SetBool("첫안내본", true);
+            if (result == DialogResult.Retry) OpenSettings(SettingsGroup.General);
+        }
+
         public void ShowWelcome()
         {
             using (WelcomeForm f = new WelcomeForm()) f.ShowDialog((Form)settingsWindow ?? this);
@@ -13610,12 +16247,23 @@ namespace CheokCheok
             if (practice != null) practice.Focus();
         }
 
+        bool openKeysNext;
+        bool TakeOpenKeys() { bool v = openKeysNext; openKeysNext = false; return v; }
+        // 단축키 모음 판의 '✎ 바꾸기' → 설정 > 일반 > 단축키 모음 쪽을 바로 열어요
+        void OpenKeySettings()
+        {
+            openKeysNext = true;
+            ShowMain();
+            OpenSettings(SettingsGroup.General);
+            openKeysNext = false;
+        }
+
         CheatSheetForm cheat;
         void ShowCheatSheet()
         {
             if (cheat != null && !cheat.IsDisposed) { cheat.Close(); return; }
             Typer.WaitKeysUp();
-            cheat = new CheatSheetForm();
+            cheat = new CheatSheetForm(OpenKeySettings, ChangeKeyOnBoard, ResetHotkeys, StatusOf);
             cheat.Show(); cheat.Activate(); Native.SetForegroundWindow(cheat.Handle);
         }
 
@@ -13640,6 +16288,7 @@ namespace CheokCheok
             add.Click += delegate
             {
                 Alarm a = new Alarm { Time = DateTime.Now.AddMinutes(5).ToString("HH:mm"), Message = "" };
+                HoldAlarms();
                 Alarms.Items.Add(a); Alarms.Save(); FillAlarmGrid(); ScheduleAlarm();
                 alarmGrid.CurrentCell = alarmGrid.Rows[alarmGrid.Rows.Count - 1].Cells[3];
                 alarmGrid.BeginEdit(true);
@@ -13651,6 +16300,7 @@ namespace CheokCheok
                 if (r < 0 || r >= Alarms.Items.Count) return;
                 Alarm a = Alarms.Items[r];
                 if (SkinBox.Show(this, "'" + a.Time + " " + a.Message + "' 알림을 지울까요?", "척척 도우미", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                HoldAlarms();
                 Alarms.Items.RemoveAt(r); Alarms.Save(); FillAlarmGrid(); ScheduleAlarm();
             };
             test.Click += delegate { FireAlarm(new Alarm { Message = "알림은 이렇게 떠요!" }); };
@@ -13689,8 +16339,31 @@ namespace CheokCheok
             alarmGrid.Rows[r].Cells[1].Style.BackColor = ok ? Theme.Panel : Theme.Bad;
         }
 
+        // 설정 창이 열려 있으면 알림 목록 변경은 [저장] 때 파일에 써요
+        void HoldAlarms()
+        {
+            if (settingsWindow == null || settingsWindow.Draft.Holds("alarms")) return;
+            AlarmBook book = Alarms;
+            book.Held = true;
+            settingsWindow.Draft.Hold("alarms",
+                delegate { var disk = new AlarmBook(); disk.Load(); return !disk.Lines().SequenceEqual(book.Lines()); },
+                book.WriteNow,
+                delegate { book.Load(); FillAlarmGrid(); ScheduleAlarm(); },
+                delegate { book.Held = false; });
+        }
+
+        // 고치는 중에 '한번' 알림이 울리면 파일에도 꺼짐으로 남겨요(취소해도 다시 안 울리게)
+        static void OnceFiredOnDisk(Alarm fired)
+        {
+            var disk = new AlarmBook();
+            disk.Load();
+            Alarm same = disk.Items.FirstOrDefault(x => x.On && x.Repeat == "한번" && x.Time == fired.Time && x.Message == fired.Message);
+            if (same != null) { same.On = false; disk.WriteNow(); }
+        }
+
         void ReadAlarms()
         {
+            HoldAlarms();
             for (int r = 0; r < alarmGrid.Rows.Count && r < Alarms.Items.Count; r++)
             {
                 DataGridViewRow row = alarmGrid.Rows[r];
@@ -13708,77 +16381,72 @@ namespace CheokCheok
             ScheduleAlarm();
         }
 
+        // ───── 단축키 모음 쪽 (2026-12-20 시안 ①② 개편 · ShortcutUi.cs) ─────
+        ShortcutBoardPanel shortcutBoard;
+        TextBox keyFilter;
+        Label keyInfo, keyWarn;
+
         TabPage KeyPage()
         {
             TabPage p = Page("단축키");
-            keyList = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, Font = Theme.Font(10.5f), BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable };
-            keyList.Columns.Add("하는 일", 300);
-            keyList.Columns.Add("단축키", 220);
-            keyList.Columns.Add("상태", 320);
-            keyList.ShowItemToolTips = true;
-            keyList.DoubleClick += delegate { ChangeKey(); };
-            keyList.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) ChangeKey(); };
-            Panel bar = new Panel { Dock = DockStyle.Bottom, Height = 54 };
-            Button change = Ui.MainButton("고른 단축키 바꾸기", new Rectangle(0, 10, 180, 38));
-            change.Click += delegate { ChangeKey(); };
-            tips.SetToolTip(change, "표에서 줄을 고르고 누른 뒤, 원하는 키를 그대로 누르면 바뀌어요");
-            Button resetKeys = Ui.SubButton("단축키만 되돌리기", new Rectangle(190, 10, 175, 38));
-            resetKeys.Click += delegate
-            {
-                if (SkinBox.Show((Form)settingsWindow ?? this, "단축키만 기본값으로 되돌릴까요?", "척척 도우미",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                    ResetHotkeys();
-            };
-            bar.Controls.AddRange(new Control[] { change, resetKeys });
-            FillKeyList();
-            p.Controls.Add(keyList);
-            p.Controls.Add(bar);
-            p.Controls.Add(Tip("줄을 두 번 누르면 원하는 키로 바꿀 수 있어요. 키를 누르는 순간 겹치는지 바로 알려 줘요. 척척 도우미 안에서 겹치면 어느 기능과 겹치는지, 다른 프로그램과 겹치면 그 사실을 보여 줘요."));
+            p.Padding = new Padding(0);
+            shortcutBoard = new ShortcutBoardPanel(
+                StatusOf,
+                delegate(HotkeyDef d) { ChangeKeyOnBoard(d, (Form)settingsWindow ?? this, shortcutBoard); },
+                delegate
+                {
+                    if (settingsWindow != null) settingsWindow.Draft.Edit(ResetHotkeys);
+                    else ResetHotkeys();
+                },
+                delegate(ShortcutChangeRecord rec)
+                {
+                    Action undo = delegate { CheatSheetForm.RestoreRecord(rec); };
+                    if (settingsWindow != null) settingsWindow.Draft.Edit(undo);
+                    else undo();
+                    RegisterAll();
+                    FillPhraseGrid();
+                    FillRunGrid();
+                });
+            keyFilter = shortcutBoard.SearchBox;
+            p.Controls.Add(shortcutBoard);
             return p;
         }
 
         void FillKeyList()
         {
-            int sel = keyList.SelectedIndices.Count > 0 ? keyList.SelectedIndices[0] : -1;
-            keyList.Items.Clear();
-            foreach (HotkeyDef d in Hotkeys.All)
-            {
-                KeyStatus k = StatusOf(d);
-                bool off = k.State == KeyState.Off || k.State == KeyState.Disabled;
-                List<string> inside = off ? new List<string>() : KeyCheck.Inside(d, d.Current);
-                string state = inside.Count > 0 ? "⚠ '" + string.Join("', '", inside.ToArray()) + "'와(과) 겹쳐요" : k.Note;
-                bool fail = k.Broken || inside.Count > 0;
-                ListViewItem it = new ListViewItem(new string[] { d.Label, k.Shown, state });
-                it.ForeColor = fail ? Theme.Tone(Color.FromArgb(200, 50, 40)) : (off ? Theme.Sub : Theme.Ink);
-                keyList.Items.Add(it);
-            }
-            if (sel >= 0 && sel < keyList.Items.Count) keyList.Items[sel].Selected = true;
-        }
-
-        void ChangeKey()
-        {
-            if (keyList.SelectedIndices.Count == 0) return;
-            ChangeKey(Hotkeys.All[keyList.SelectedIndices[0]]);
+            if (shortcutBoard != null && !shortcutBoard.IsDisposed) shortcutBoard.RefreshData();
+            if (cheat != null && !cheat.IsDisposed) cheat.Board.RefreshData();
         }
 
         void ChangeKey(HotkeyDef d) { ChangeKey(d, (Form)settingsWindow ?? this); }
 
         void ChangeKey(HotkeyDef d, Form owner)
         {
+            ChangeKeyOnBoard(d, owner, shortcutBoard);
+        }
+
+        void ChangeKeyOnBoard(HotkeyDef d, Form owner, ShortcutBoardPanel board)
+        {
             if (d == null) return;
             UnregisterAll();   // 바꾸는 동안 기존 단축키가 먼저 잡아채지 않게
+            ShortcutChangeRecord rec = null;
             using (KeyCaptureForm f = new KeyCaptureForm(d))
             {
                 f.ShowDialog(owner);
                 if (f.Result != null)
                 {
-                    foreach (string id in f.TurnOff) Store.Set("단축키." + id, "");
-                    Store.Set("단축키." + d.Id, f.Result);
+                    Action write = delegate { rec = CheatSheetForm.CaptureRecordAndApply(d, f.Result, f.TurnOff); };
+                    var settings = owner as SettingsForm;
+                    var editor = owner as MacroEditForm;
+                    if (settings != null) settings.Draft.Edit(write);
+                    else if (editor != null) editor.Draft.Edit(write);
+                    else write();
                 }
             }
             RegisterAll();
             FillPhraseGrid();
             FillRunGrid();
+            if (rec != null && board != null && !board.IsDisposed) board.NotifySaved(rec);
         }
 
     }
@@ -13809,6 +16477,14 @@ namespace CheokCheok
             try { using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(Name) != null; }
             catch { return false; }
         }
+        internal static void ApplyFirstDefault()
+        {
+            if (Store.Get("자동실행.선택함", null) != null ||
+                Store.ReadLines("settings.txt").Any(line => line.IndexOf('=') > 0)) return;
+            if (IsOn()) Store.SetBool("자동실행.선택함", true);
+            else Set(true);
+        }
+
         public static void Set(bool on)
         {
             try
@@ -13818,6 +16494,7 @@ namespace CheokCheok
                     if (on) k.SetValue(Name, "\"" + Application.ExecutablePath + "\" /tray");
                     else if (k.GetValue(Name) != null) k.DeleteValue(Name);
                 }
+                Store.SetBool("자동실행.선택함", true);
             }
             catch (Exception e) { Store.Log("자동 시작 " + e.Message); SkinBox.Show("자동 시작을 바꾸지 못했어요.\n" + e.Message, "척척 도우미"); }
         }
@@ -13830,7 +16507,7 @@ namespace CheokCheok
     {
         internal static readonly string[] Names = { "계속", "30일", "90일" };
         internal static int DaysOf(string v) { return v == "30일" ? 30 : v == "90일" ? 90 : 0; }
-        internal static int Days() { return DaysOf(Store.Get("캡처보관", "계속")); }
+        internal static int Days() { return DaysOf(Store.Saved("캡처보관", "계속")); }
 
         static bool SafeDir(string dir)
         {
@@ -13840,6 +16517,7 @@ namespace CheokCheok
                 string full = Path.GetFullPath(dir).TrimEnd('\\');
                 string root = Path.GetPathRoot(full) ?? "";
                 if (full.Length <= root.TrimEnd('\\').Length) return false;   // 드라이브 맨 위는 안 됨
+                string low = full.ToLowerInvariant();
                 if (root.StartsWith("\\\\")) return false;                      // 네트워크 폴더는 휴지통이 없어 완전 삭제될 수 있음
                 return new DriveInfo(root).DriveType == DriveType.Fixed;
             }
@@ -13897,7 +16575,7 @@ namespace CheokCheok
         internal static void SweepIfOn()
         {
             int days = Days();
-            if (days <= 0) return;
+            if (days <= 0 || Store.Get("캡처폴더", "") != Store.Saved("캡처폴더", "")) return;   // 아직 [저장] 안 한 폴더는 안 건드림
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try { int n = Sweep(CaptureForm.CaptureDir(), days, DateTime.Now); if (n > 0) Store.Log("캡처 보관 " + days + "일: " + n + "장을 휴지통으로 보냈어요"); }
@@ -13917,12 +16595,11 @@ namespace CheokCheok
         }
     }
 
-    // ───────────────────────── ✨ 새로 생긴 것 카드 ─────────────────────────
     // 업데이트 뒤 처음 켤 때 작은 카드로 보여 주고(포커스 안 뺏음 · 20초 뒤 접힘), 트레이 '✨ 새로 생긴 것'에서 언제든 다시 봐요.
 
     // ───────────────────────── 🖥 모니터 2~3대 공통 (2026-12-01) ─────────────────────────
     // 좌표는 모두 '진짜 픽셀'(Per-Monitor V2) · 왼쪽·위쪽 모니터는 음수 좌표 · 전체 = 가상 화면(SystemInformation.VirtualScreen)
-    // 캡처·창 배치·매크로 클릭이 같이 쓰는 함수 모음. 순수 계산 함수는 가짜 모니터로 시험(/selftest-multimon).
+    // 캡처·창 배치·매크로 클릭·화면 찾기가 같이 쓰는 함수 모음. 순수 계산 함수는 가짜 모니터로 시험(/selftest-multimon).
     public static class MultiMon
     {
         public struct Mon { public Rectangle Bounds, Work; public double Scale; public bool Primary; }
@@ -14182,6 +16859,8 @@ namespace CheokCheok
                     Store.Log(e.Exception.ToString());
                     MessageBox.Show("문제가 생겼지만 계속 쓸 수 있어요.\n(기록: " + Store.DataName + "\\error.log)\n\n" + e.Exception.Message, "척척 도우미");
                 };
+                Boot.ApplyFirstDefault();
+                QuickWheel.MigrateCenter();
                 bool hidden = args.Any(a => a.ToLower() == "/tray");
                 MainForm main = new MainForm(hidden);
                 Thread waiter = new Thread(delegate()
@@ -14195,8 +16874,8 @@ namespace CheokCheok
                 waiter.IsBackground = true;
                 waiter.Start();
                 Soft.Watch();
-                // 모니터를 뽑거나 꽂거나 배율을 바꾸면: 척척 창이 화면 밖에 남았으면 주 모니터로
-                EventHandler displayChanged = delegate { try { main.BeginInvoke((Action)MultiMon.KeepFormsOnScreen); } catch { } };
+                // 모니터를 뽑거나 꽂거나 배율을 바꾸면: 그 구성에서 기억한 자리로, 그래도 척척 창이 화면 밖에 남았으면 주 모니터로
+                EventHandler displayChanged = delegate { try { main.BeginInvoke((Action)delegate { main.RestorePlace(); MultiMon.KeepFormsOnScreen(); }); } catch { } };
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged += displayChanged;
                 Application.Run(main);
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= displayChanged;

@@ -1,4 +1,4 @@
-// ⟳ 마지막 매크로 한 번 더 (2026-12-02). 방금 돌린 매크로를 목록을 열지 않고 단축키 한 번으로 다시 돌려요.
+﻿// ⟳ 마지막 매크로 한 번 더 (2026-12-02). 방금 돌린 매크로를 목록을 열지 않고 단축키 한 번으로 다시 돌려요.
 // 기억은 '그 매크로 객체의 고유 번호(Uid)'와 이름뿐, 메모리에만. 실행은 척척의 원래 매크로 실행(PlayMacro)을 그대로 불러요 — 새 실행 방식 없음.
 // 2차(12/3 검토 반영): 같은 매크로(고유 번호)이고 이름도 그때와 같을 때만 실행. 이름으로 다른 매크로를 찾아 돌리지 않아요.
 //  · 직접 돌린 매크로가 실제로 시작된 때만 기억(자동 실행 조건·누르는 동안 반복은 빼요).
@@ -23,7 +23,7 @@ namespace CheokCheok
         // 어떻게 도는지를 정하는 값. 단축키·마우스 버튼(시작 방법)은 빼고, 이름은 Same 에서 따로 봐요
         internal static string Conditions(Macro m)
         {
-            return m == null ? "" : (int)m.Mode + "\t" + m.Repeat + "\t" + m.Speed + "\t" + m.Gap + "\t" + m.AppName;
+            return m == null ? "" : (int)m.Mode + "\t" + m.Repeat + "\t" + m.Speed + "\t" + m.Gap + "\t" + m.AppName + "\t" + m.RepeatSeconds + "\t" + m.UntilMinute + "\t" + (m.ControlSeparate ? "1" : "0");
         }
         internal static void ForgetIfChanged(Macro m, string before) { if (Conditions(m) != before) ForgetIf(m); }
         // '한 번 더'로 기억할 실행인지: 누르고 있는 동안만 도는 실행(누르는 동안 반복)만 빼요

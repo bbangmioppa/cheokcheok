@@ -226,6 +226,13 @@ namespace CheokCheok
         readonly ListView list;
         readonly Button toggle;
         static ReviveForm current;
+        readonly SettingsDraft draft = new SettingsDraft();   // 아래 두 설정(자동 시작·간격)은 [저장] 때 남겨요
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !draft.Closed) { draft.Undo(); draft.Close(); }
+            base.Dispose(disposing);
+        }
 
         internal static void Open()
         {
@@ -237,7 +244,7 @@ namespace CheokCheok
         {
             float z = Theme.Zoom;
             Text = "꺼진 프로그램 다시 켜기"; Font = Theme.Font(10f * z); BackColor = Theme.Back; ForeColor = Theme.Ink;
-            ClientSize = new Size(640, 440); MinimumSize = new Size(560, 380);
+            ClientSize = new Size(640, 494); MinimumSize = new Size(560, 434);
             StartPosition = FormStartPosition.CenterScreen;
             if (!Revive.Watching) Revive.Load();
 
@@ -247,13 +254,12 @@ namespace CheokCheok
 
             var options = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = (int)(40 * z), WrapContents = false, Padding = new Padding(0, 8, 0, 0) };
             var auto = new CheckBox { Text = "척척을 켜면 바로 감시 시작", AutoSize = true, Checked = Store.GetBool("다시켜기.자동", false) };
-            auto.CheckedChanged += delegate { Store.SetBool("다시켜기.자동", auto.Checked); };
+            auto.CheckedChanged += delegate { draft.Edit(delegate { Store.SetBool("다시켜기.자동", auto.Checked); }); };
             var seconds = new NumericUpDown { Minimum = 3, Maximum = 600, Value = Revive.Seconds, Width = 60 };
-            seconds.ValueChanged += delegate { Store.Set("다시켜기.간격", ((int)seconds.Value).ToString()); if (Revive.Watching) Revive.Start(); };
+            seconds.ValueChanged += delegate { draft.Edit(delegate { Store.Set("다시켜기.간격", ((int)seconds.Value).ToString()); }); if (Revive.Watching) Revive.Start(); };
             options.Controls.AddRange(new Control[] { auto, new Label { Text = "   확인 간격(초)", AutoSize = true, Padding = new Padding(0, 3, 0, 0) }, seconds });
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = (int)(52 * z), FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(0, 12, 0, 0) };
-            var close = Ui.SubButton("닫기", new Rectangle(0, 0, 80, 36)); close.Click += delegate { Close(); };
             toggle = Ui.MainButton("감시 시작", new Rectangle(0, 0, 120, 36));
             toggle.Click += delegate
             {
@@ -265,8 +271,7 @@ namespace CheokCheok
             remove.Click += delegate { if (list.SelectedItems.Count > 0) Revive.Remove((Revive.Item)list.SelectedItems[0].Tag); };
             var file = Ui.SubButton("파일에서 추가", new Rectangle(0, 0, 130, 36)); file.Click += delegate { PickFile(); };
             var running = Ui.SubButton("켜진 것에서 추가", new Rectangle(0, 0, 150, 36)); running.Click += delegate { PickRunning(running); };
-            bar.Controls.AddRange(new Control[] { close, toggle, remove, file, running });
-            CancelButton = close;
+            bar.Controls.AddRange(new Control[] { toggle, remove, file, running });
 
             var tips = new ToolTip { AutoPopDelay = 20000 };
             tips.SetToolTip(toggle, "감시를 켜면 이 창을 닫아도 척척이 켜져 있는 동안 계속 지켜봐요.");
@@ -279,6 +284,14 @@ namespace CheokCheok
             var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16) };
             body.Controls.Add(list); body.Controls.Add(head); body.Controls.Add(options); body.Controls.Add(bar);
             Controls.Add(body);
+            var save = Ui.SubButton("저장", new Rectangle(0, 0, 110, 36));
+            save.Click += delegate { draft.Keep(); DialogResult = DialogResult.OK; Close(); };
+            Button cancel = SaveAsk.Footer(this, save);
+            draft.Default("다시켜기.자동", "0");
+            draft.Default("다시켜기.간격", "10");
+            draft.Reverted = delegate { if (Revive.Watching) Revive.Start(); };
+            SaveAsk.Attach(this, cancel, delegate { return draft.Dirty; }, delegate { draft.Keep(); return true; }, delegate { draft.Undo(); });
+            FormClosed += delegate { draft.Close(); };
             Revive.Changed += Fill;
             Disposed += delegate { Revive.Changed -= Fill; tips.Dispose(); };
             Fill();

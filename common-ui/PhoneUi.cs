@@ -12,14 +12,15 @@ namespace PhoneUi
     // ───── 공통 규칙: 색 · 글자 크기 · 둥근 모서리 ─────
     public static class Look
     {
-        public static readonly string[] ColorNames = { "청록", "남색", "주황", "보라", "초록", "먹색" };
+        public static readonly string[] ColorNames = { "에메랄드", "청록", "남색", "주황", "보라", "초록", "먹색" };
         public static readonly Color[] Colors = {
-            Color.FromArgb(14, 124, 134), Color.FromArgb(61, 79, 209), Color.FromArgb(217, 98, 43),
+            Color.FromArgb(16, 185, 129), Color.FromArgb(14, 124, 134), Color.FromArgb(61, 79, 209), Color.FromArgb(217, 98, 43),
             Color.FromArgb(123, 75, 196), Color.FromArgb(46, 139, 87), Color.FromArgb(51, 65, 77) };
         public static readonly string[] SizeNames = { "보통", "크게", "아주 크게" };
 
         // 밝게/어둡게 모드(11/29): 프로그램이 켜질 때 UseDark 로 한 번 정해요(바꾸면 다시 켜서 적용).
         public static bool Dark;
+        public static bool Obsidian;   // 12/19 대시보드 개편: 어두운 모드 + 에메랄드 = 옵시디언풍 바탕(#0d1117·#161b22)
         public static Color Ground = Color.FromArgb(243, 244, 246);   // 연회색 바탕
         public static Color Card = Color.White;
         public static Color Card2 = Color.FromArgb(246, 248, 250);
@@ -35,8 +36,16 @@ namespace PhoneUi
             Dark = dark;
             if (dark)
             {
-                Ground = Color.FromArgb(22, 25, 30); Card = Color.FromArgb(33, 37, 44); Card2 = Color.FromArgb(41, 46, 54);
-                Ink = Color.FromArgb(234, 238, 243); Sub = Color.FromArgb(163, 173, 185); Line = Color.FromArgb(58, 65, 76);
+                if (Obsidian)
+                {
+                    Ground = Color.FromArgb(13, 17, 23); Card = Color.FromArgb(22, 27, 34); Card2 = Color.FromArgb(28, 35, 44);
+                    Ink = Color.FromArgb(230, 237, 243); Sub = Color.FromArgb(139, 148, 158); Line = Color.FromArgb(48, 54, 61);
+                }
+                else
+                {
+                    Ground = Color.FromArgb(22, 25, 30); Card = Color.FromArgb(33, 37, 44); Card2 = Color.FromArgb(41, 46, 54);
+                    Ink = Color.FromArgb(234, 238, 243); Sub = Color.FromArgb(163, 173, 185); Line = Color.FromArgb(58, 65, 76);
+                }
             }
             else
             {
@@ -144,6 +153,7 @@ namespace PhoneUi
         public Color Fill = Look.Card;
         public Color Border = Color.Empty;
         public int Radius = Look.Radius;
+        public Color Band = Color.Empty;   // 위쪽 색 띠(묶음 구분)
 
         public RoundCard()
         {
@@ -155,6 +165,15 @@ namespace PhoneUi
             using (SolidBrush b = new SolidBrush(Look.ParentBack(this))) e.Graphics.FillRectangle(b, ClientRectangle);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             Look.FillRound(e.Graphics, Fill, r, Radius);
+            if (!Band.IsEmpty)
+                using (GraphicsPath clip = Look.Round(r, Radius))
+                using (SolidBrush b = new SolidBrush(Band))
+                {
+                    GraphicsState st = e.Graphics.Save();
+                    e.Graphics.SetClip(clip);
+                    e.Graphics.FillRectangle(b, 0, 0, Width, 4);
+                    e.Graphics.Restore(st);
+                }
             if (!Border.IsEmpty) Look.DrawRound(e.Graphics, Border, 1.2f, r, Radius);
         }
 
@@ -210,7 +229,7 @@ namespace PhoneUi
 
         // [아이콘 + 간격 + 글] 을 가운데에. 좁으면 아이콘을 빼고, 그래도 좁으면 보통 굵기, 마지막에 말줄임.
         public static void Draw(Graphics g, Size size, Color back, Color fill, Color ink, Color iconInk, string text, Font font,
-            string icon, bool down, bool focused, bool onLine, bool whiteFocus, float sheen = -1f, int sheenAlpha = 40)
+            string icon, bool down, bool focused, bool onLine, bool whiteFocus, float sheen = -1f, int sheenAlpha = 40, float iconLift = 0f)
         {
             g.Clear(back);
             var smooth = g.SmoothingMode; var offset = g.PixelOffsetMode;
@@ -257,7 +276,7 @@ namespace PhoneUi
                 int x = Math.Max(3, (size.Width - total) / 2);
                 if (show)
                 {
-                    Icons.Draw(g, icon, band && Math.Abs(at - (x + side / 2f)) < 10 + side / 2f ? Color.White : iconInk, x, (size.Height - side) / 2f + shift, side);
+                    Icons.Draw(g, icon, band && Math.Abs(at - (x + side / 2f)) < 10 + side / 2f ? Color.White : iconInk, x, (size.Height - side) / 2f + shift - iconLift, side);
                     x += side + gap;
                 }
                 if (text.Length > 0)
@@ -309,7 +328,36 @@ namespace PhoneUi
             // 목록 순서 바꾸기·앞 화면용(같은 선 규칙)
             { "up", "l 8 13 8 3.5;l 4 7.5 8 3.5 12 7.5" },
             { "down", "l 8 3 8 12.5;l 4 8.5 8 12.5 12 8.5" },
-            { "back", "l 13 8 3.5 8;l 7.5 4 3.5 8 7.5 12" }
+            { "back", "l 13 8 3.5 8;l 7.5 4 3.5 8 7.5 12" },
+            // 12/16 채움 아이콘(IconTiles.cs)용 — 직접 그린 그림
+            { "text", "l 3 4 13 4;l 3 8 13 8;l 3 12 9 12" },
+            { "calendar", "r 2.5 3.5 11 10;l 2.5 6.8 13.5 6.8;l 5.5 2 5.5 4.5;l 10.5 2 10.5 4.5;f 5 9 3 2.5" },
+            { "money", "l 2.5 3.5 5 12.5 8 5 11 12.5 13.5 3.5;l 2 7.5 14 7.5" },
+            { "tidy", "l 2.5 4 11 4;l 2.5 8 7.5 8;l 2.5 12 6.5 12;l 8.5 10.5 10.5 12.5 14 8" },
+            { "swap", "l 3 5.5 12.5 5.5;l 10 3 12.5 5.5 10 8;l 13 10.5 3.5 10.5;l 6 8 3.5 10.5 6 13" },
+            { "symbol", "l 4 4 12 12;l 12 4 4 12;d 8 3 1.2;d 8 13 1.2;d 3 8 1.2;d 13 8 1.2" },
+            { "memo", "p 3 2.5 10 2.5 13 5.5 13 13.5 3 13.5;l 5.5 7 10.5 7;l 5.5 10 9 10" },
+            { "bolt", "p 9 1.8 3.5 9 7.5 9 7 14.2 12.5 7 8.5 7" },
+            { "marker", "p 3 11.5 3.8 9 10.3 2.5 13 5.2 6.5 11.7;l 3 14 13 14" },
+            { "window", "r 2 3 12 10;l 2 6 14 6;l 8 6 8 13" },
+            { "power", "l 8 2 8 7.5;l 5 4.2 3.5 6 3 8.5 4 11.5 6.2 13.2 9.8 13.2 12 11.5 13 8.5 12.5 6 11 4.2" },
+            { "moon", "p 8 2.5 5 3.8 3 6.5 3 9.8 5 12.5 8 13.5 11 12.8 13.2 10.5 10 10.5 7.8 9 6.8 6.5 7 4.5" },
+            { "restart", "l 12.5 5.2 11 3.8 8.5 3 5.8 3.8 3.8 5.8 3 8.5 4 11.2 6.2 12.9 9 13.2 11.4 12 13 9.8;l 13.2 2.2 12.8 5.5 9.6 5.2" },
+            { "sun", "c 8 8 2.8;l 8 1.5 8 3;l 8 13 8 14.5;l 1.5 8 3 8;l 13 8 14.5 8;l 3.4 3.4 4.5 4.5;l 11.5 11.5 12.6 12.6;l 12.6 3.4 11.5 4.5;l 4.5 11.5 3.4 12.6" },
+            { "sum", "l 12 4.5 12 3 4 3 8.5 8 4 13 12 13 12 11.5" },
+            { "next", "p 3 3.5 10 8 3 12.5;l 13 3.5 13 12.5" },
+            { "bell", "p 3 11.5 4.3 10 4.3 6.5 5.5 4 8 3 10.5 4 11.7 6.5 11.7 10 13 11.5;l 6.8 14 9.2 14;l 8 1.5 8 3" },
+            { "cursor", "p 4 2.5 12.5 9 8.8 9.6 10.8 13.2 8.8 14.2 6.8 10.6 4 13" },
+            { "table", "r 2 3 12 10;l 2 6.5 14 6.5;l 2 9.8 14 9.8;l 6.5 6.5 6.5 13" },
+            { "macro", "l 2.5 4 11 4;l 2.5 8 6.5 8;l 2.5 12 6.5 12;p 9 7.5 14 10.5 9 13.5" },
+            { "keyboard", "r 1.5 4 13 8.5;l 4 6.8 4.6 6.8;l 7.7 6.8 8.3 6.8;l 11.4 6.8 12 6.8;l 5 10 11 10" },
+            { "question", "l 5.5 5.8 6 4.2 8 3.2 10 4 10.5 5.8 9.6 7.3 8 8.5 8 9.8;d 8 12.8 1.1" },
+            { "info", "d 8 3.8 1.3;l 8 7 8 13" },
+            { "home", "p 2.5 7.5 8 2.5 13.5 7.5 13.5 13.5 2.5 13.5;l 6.5 13.5 6.5 9.5 9.5 9.5 9.5 13.5" },
+            { "list", "d 3.5 4 1.1;d 3.5 8 1.1;d 3.5 12 1.1;l 6.5 4 13.5 4;l 6.5 8 13.5 8;l 6.5 12 13.5 12" },
+            { "palette", "c 8 8 6;d 5.6 6 1.1;d 9.8 5.2 1.1;d 11 9 1.1;d 6.5 11 1.1" },
+            { "star", "p 8 2 9.8 6 14 6.4 10.8 9.2 11.8 13.5 8 11.2 4.2 13.5 5.2 9.2 2 6.4 6.2 6" },
+            { "clock", "c 8 8 6;l 8 4.5 8 8 10.8 9.8" }
         };
 
         public static bool Has(string id) { return !string.IsNullOrEmpty(id) && data.ContainsKey(id); }
@@ -445,6 +493,7 @@ namespace PhoneUi
     public class Tile : Control
     {
         public Bitmap Icon;
+        public bool IconIsTile;            // 그림 자체가 색 타일(뒤 바탕을 안 칠하고 아이콘 칸 크기로 그려요)
         public Color Accent = Look.Colors[0];
         public string Subtitle = "";
         public string KeyText = "";      // 예: "Ctrl+Alt+D". 비우면 칩 없음
@@ -453,6 +502,7 @@ namespace PhoneUi
         // 바탕·글자 색(기본 = 밝은 척척 색 · 칸칸은 스킨 색을 넣어요)
         public Color CardColor = Look.Card, InkColor = Look.Ink, SubColor = Look.Sub, LineColor = Look.Line, DimColor = Look.Card2;
         public bool NoChipRow;            // 단축키 줄이 없는 타일(높이에서 뺌)
+        public int BottomInset;           // 아래에 다른 컨트롤을 얹을 때 단축키 줄을 그만큼 위로
         bool Dark { get { return CardColor.GetBrightness() < 0.45f; } }
         Color AccentText { get { return Dark ? Look.Mix(Accent, Color.White, 0.45) : Look.Darker(Accent); } }
         bool hover, pressed;
@@ -568,7 +618,7 @@ namespace PhoneUi
                     return Pad * 2 + IconSize + (int)(12 * Zoom) + TextRenderer.MeasureText(Text, title).Width + (int)(12 * Zoom);
             }
         }
-        int IconSize { get { return (int)(38 * Zoom); } }
+        public int IconSize { get { return (int)(38 * Zoom); } }
         int Lift { get { return (int)(3 * Zoom); } }    // 떠오를 자리(위)·그림자 자리(아래)
 
         Color Fade(Color c, bool dim) { return dim ? Look.Mix(c, DimColor, 0.55) : c; }
@@ -588,7 +638,7 @@ namespace PhoneUi
 
         static float Ease(float t) { t = 1 - t; return 1 - t * t * t; }   // 끝에서 부드럽게 멈춤
 
-        // 디자인(11/29 v3 · 사용자 의견): 기능마다 제 색 — 위쪽 색 띠 · 아이콘 칸 · 단축키 칩 · 올림 테두리.
+        // 디자인: 기능마다 제 색 — 위쪽 색 띠 · 아이콘 칸 · 단축키 칩 · 올림 테두리.
         // 글자는 먹색/회색 그대로라 읽기 쉬움. 간격 4·8·12·16, 모서리 14.
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -608,7 +658,7 @@ namespace PhoneUi
             // 그림자: 떠오를수록 진하고 아래로
             if (live)
             {
-                Color sh = Look.Mix(Accent, back, 0.82 - 0.14 * h);
+                Color sh = Look.Mix(LineColor, back, 0.6 - 0.3 * h);
                 Look.FillRound(g, sh, new RectangleF(r.X + 1, r.Y + 2 + hm * 3 * s, r.Width - 2, r.Height), radius);
             }
             Color fill = Dim ? DimColor : Look.Mix(CardColor, Look.Mix(Accent, CardColor, Dark ? 0.86 : 0.94), h);
@@ -630,7 +680,7 @@ namespace PhoneUi
             int pad = Pad, icon = IconSize;
             float top = r.Y + pad + 2 * s;
             RectangleF ir = new RectangleF(r.X + pad, top, icon, icon);
-            Look.FillRound(g, Fade(Look.Mix(Accent, CardColor, (Dark ? 0.72 : 0.86) - 0.10 * h), Dim), ir, 11 * s);
+            if (!IconIsTile) Look.FillRound(g, Fade(Look.Mix(Accent, CardColor, (Dark ? 0.72 : 0.86) - 0.10 * h), Dim), ir, 11 * s);
             if (Icon != null)
             {
                 int iw = Icon.Width, ih = Icon.Height;
@@ -645,7 +695,7 @@ namespace PhoneUi
                 TextRenderer.DrawText(g, Text, title, new Rectangle(tx, y0, Math.Max(10, (int)r.Right - tx - pad - TitleRightInset), icon), Fade(InkColor, Dim),
                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
                 int w = (int)r.Width - pad * 2;
-                int chipTop = NoChipRow ? (int)r.Bottom - pad + (int)(8 * s) : (int)(r.Bottom - pad - chip.Height - 8);
+                int chipTop = (NoChipRow ? (int)r.Bottom - pad + (int)(8 * s) : (int)(r.Bottom - pad - chip.Height - 8)) - BottomInset;
                 int y = y0 + icon + (int)(12 * s);
                 int subH = Math.Max(sub.Height, Math.Min(sub.Height * 2, chipTop - (int)(8 * s) - y));
                 TextRenderer.DrawText(g, Subtitle, sub, new Rectangle(x0, y, w, subH), Fade(SubColor, Dim),
@@ -658,8 +708,8 @@ namespace PhoneUi
                     Size ts = TextRenderer.MeasureText(g, keys, chip, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                     int cw = Math.Min(w, ts.Width + (int)(18 * s));
                     Rectangle cr = new Rectangle(x0, chipTop, cw, chip.Height + 8);
-                    Look.FillRound(g, Fade(Look.Mix(Accent, CardColor, (Dark ? 0.78 : 0.90) - 0.08 * h), Dim), cr, cr.Height / 2f);
-                    TextRenderer.DrawText(g, keys, chip, cr, Fade(AccentText, Dim),
+                    Look.FillRound(g, Fade(Look.Mix(LineColor, CardColor, 0.55), Dim), cr, cr.Height / 2f);
+                    TextRenderer.DrawText(g, keys, chip, cr, Fade(InkColor, Dim),
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
                 }
             }
@@ -677,6 +727,9 @@ namespace PhoneUi
         public int Selected;
         public Color Accent = Look.Colors[0];
         public event Action<int> ItemClicked;
+        public bool TopEdge;                           // 위쪽에 놓을 때: 구분선을 아래쪽에 그려요(척척 홈 새 배치)
+        public Func<int, Bitmap> TileOf;               // 있으면 글꼴 그림 대신 이 색 타일을 그려요
+        public event Action<int> HoverChanged;         // 칸마다 다른 말풍선을 띄울 때
         int hover = -1;
 
         public NavBar()
@@ -688,7 +741,7 @@ namespace PhoneUi
         public void Add(string glyph, string label) { Items.Add(new string[] { glyph, label }); Invalidate(); }
 
         int At(Point p) { return Items.Count == 0 ? -1 : Math.Min(Items.Count - 1, Math.Max(0, p.X * Items.Count / Math.Max(1, Width))); }
-        protected override void OnMouseMove(MouseEventArgs e) { int h = At(e.Location); if (h != hover) { hover = h; Invalidate(); } base.OnMouseMove(e); }
+        protected override void OnMouseMove(MouseEventArgs e) { int h = At(e.Location); if (h != hover) { hover = h; Invalidate(); if (HoverChanged != null) HoverChanged(h); } base.OnMouseMove(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseClick(MouseEventArgs e)
         {
@@ -701,7 +754,7 @@ namespace PhoneUi
         {
             Graphics g = e.Graphics;
             g.Clear(BackColor);
-            using (Pen p = new Pen(Look.Line)) g.DrawLine(p, 0, 0, Width, 0);
+            using (Pen p = new Pen(Look.Line)) g.DrawLine(p, 0, TopEdge ? Height - 1 : 0, Width, TopEdge ? Height - 1 : 0);
             if (Items.Count == 0) return;
             int w = Width / Items.Count;
             using (Font f = Look.Font(9f, false))
@@ -712,7 +765,9 @@ namespace PhoneUi
                     Color c = on ? Accent : (i == hover ? Look.Ink : Look.Sub);
                     Rectangle cell = new Rectangle(i * w, 0, w, Height);
                     if (on) Look.FillRound(g, Look.Soft(Accent), new RectangleF(cell.X + cell.Width / 2 - 30, 6, 60, 30), 15);
-                    Look.Glyph(g, Items[i][0], c, new Rectangle(cell.X, 6, cell.Width, 30), 20);
+                    Bitmap tile = TileOf == null ? null : TileOf(i);
+                    if (tile != null) g.DrawImage(tile, cell.X + (cell.Width - tile.Width) / 2, 6 + (30 - tile.Height) / 2, tile.Width, tile.Height);
+                    else Look.Glyph(g, Items[i][0], c, new Rectangle(cell.X, 6, cell.Width, 30), 20);
                     TextRenderer.DrawText(g, Items[i][1], on ? fb : f, new Rectangle(cell.X, 38, cell.Width, 22), c,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.NoPrefix);
                 }

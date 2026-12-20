@@ -1,4 +1,4 @@
-// 🎯 조건 자동 누르기 (2026-12-06 · 사용자 의견)
+// 🎯 조건 자동 누르기 — 지정한 버튼이나 글자가 화면에 보일 때 자동으로 누르는 기능
 // 조건 = 어느 창(제목 낱말 + 프로그램) · 무엇을 찾나(버튼 글자 / 화면에 보이는 단어 / 버튼 모양 사진)
 //        · 아니면(선택: 정한 초 안에 안 보이면 다른 단어 누르기 / 알림만) · 무엇을(누르기, 원하면 그 뒤에 매크로)
 //        · 몇 번(한 번 / 계속 + 간격 + 끝 시각) · 🧪 시험 모드(새 규칙 기본: 보이면 알림·기록만, 안 누름)
@@ -8,7 +8,7 @@
 //       ⑥ 척척이 켜져 있고 매크로 기능이 켜져 있을 때만 · 잠금 화면·매크로 실행 중엔 쉼
 //       ⑦ 비상 중지: 목록 창 '⛔ 모두 멈춤' · 알림 아이콘 메뉴 · '매크로 멈춤' 단축키(Ctrl+Alt+F10) — 모든 조건을 꺼진 채로 저장
 // 글자 읽기: UI Automation 이름 먼저 → 없으면 Windows 내장 글자 인식(OCR · 그 창만 찍어 메모리에서 읽음 · 밖으로 안 보냄)
-// 사진 맞추기는 PicMatch.Judge 를 씀. 개인 연결 없음(공유판에도 들어감).
+// 사진 맞추기는 PicMatch.Judge를 씀. 개인 연결 없음(공유판에도 들어감).
 // 사람 손 판단은 Windows '마지막 입력 시각'(GetLastInputInfo)만 씀 — 훅을 쓰지 않아 훅이 조용히 빠지는 문제가 없음.
 using System;
 using System.Collections.Generic;
@@ -271,19 +271,30 @@ namespace CheokCheok
                     Windows.Media.Ocr.OcrResult res;
                     lock (engLock) res = Wait(e.RecognizeAsync(sb));
                     int li = 0;
+                    double? ang = res.TextAngle;
                     foreach (var ln in res.Lines)
                     {
                         page.Lines.Add(ln.Text);
                         foreach (var wd in ln.Words)
                         {
                             var r = wd.BoundingRect;
-                            page.Words.Add(new Word { Text = wd.Text, Line = li, Box = new RectangleF((float)(r.X / scale), (float)(r.Y / scale), (float)(r.Width / scale), (float)(r.Height / scale)) });
+                            // 12/16 (596) 글이 기울었다고 읽히면 자리가 '그만큼 돌려 놓은 그림' 좌표로 와요 → 원래 그림 좌표로 되돌려요(안 하면 수십 px 옆을 눌러요)
+                            PointF mid = Unrotate(r.X + r.Width / 2, r.Y + r.Height / 2, ang ?? 0, sb.PixelWidth, sb.PixelHeight);
+                            page.Words.Add(new Word { Text = wd.Text, Line = li, Box = new RectangleF((float)((mid.X - r.Width / 2) / scale), (float)((mid.Y - r.Height / 2) / scale), (float)(r.Width / scale), (float)(r.Height / scale)) });
                         }
                         li++;
                     }
                 }
             }
             return page;
+        }
+
+        // OCR 의 TextAngle(도 · 시계 방향 · 그림 가운데 기준)만큼 점을 되돌림
+        internal static PointF Unrotate(double x, double y, double degrees, int width, int height)
+        {
+            if (degrees == 0) return new PointF((float)x, (float)y);
+            double a = degrees * Math.PI / 180, cx = width / 2.0, cy = height / 2.0, dx = x - cx, dy = y - cy;
+            return new PointF((float)(cx + dx * Math.Cos(a) - dy * Math.Sin(a)), (float)(cy + dx * Math.Sin(a) + dy * Math.Cos(a)));
         }
 
         static string Norm(string s)
@@ -298,6 +309,162 @@ namespace CheokCheok
             while (a < b && !char.IsLetterOrDigit(s[a])) a++;
             while (b > a && !char.IsLetterOrDigit(s[b - 1])) b--;
             return s.Substring(a, b - a);
+        }
+
+        // 12/9 작은 글자는 그대로 읽으면 거의 놓쳐요(맑은 고딕 9pt 시험 10개 중 0개) → 못 찾았을 때만 2배로 키워(색 그대로·회색) 한 번씩 더 읽어요
+        // page = 처음 읽은 것(못 찾은 까닭 안내용). null = 이 PC에 글자 읽기 언어가 없음
+        // 12/16 (596) 그래도 못 찾으면 3·4배(회색 · 둘레 여백 · 고른 영역만 잘라서)로 더 읽어요. seen = 읽은 것 모음('읽은 글자' 보여 주기용)
+        const long MaxBigPixels = 12000000;   // 더 키우는 그림의 크기 한도(넘으면 건너뜀 · 큰 창은 2배까지만)
+        internal static List<KeyValuePair<RectangleF, string>> Find(Bitmap shot, string text, out Page page, RectangleF only = default(RectangleF), List<Page> seen = null)
+        {
+            page = Read(shot);
+            if (page == null) return null;
+            if (seen != null) seen.Add(page);
+            var hits = Match(page, text).Where(h => In(only, h.Key)).ToList();   // 영역 밖 것만 읽혔으면 키워서 더 읽어요
+            if (hits.Count > 0) return hits;
+            foreach (bool gray in new[] { false, true })
+                using (Bitmap big = Enlarge(shot, gray))
+                    Collect(Moved(Read(big), 2, 0, Point.Empty), text, only, hits, seen);
+            if (hits.Count > 0) return hits;
+            var all = new Rectangle(0, 0, shot.Width, shot.Height);
+            Rectangle crop = only.IsEmpty ? all : Rectangle.Intersect(all, Rectangle.Ceiling(RectangleF.Inflate(only, 8, 8)));
+            foreach (int k in new[] { 3, 4 })
+            {
+                if (crop.Width < 1 || crop.Height < 1 || (long)crop.Width * k * crop.Height * k > MaxBigPixels) continue;
+                using (Bitmap big = Padded(shot, crop, k)) Collect(Moved(Read(big), k, Pad, crop.Location), text, only, hits, seen);
+            }
+            return hits;
+        }
+
+        static void Collect(Page p, string text, RectangleF only, List<KeyValuePair<RectangleF, string>> hits, List<Page> seen)
+        {
+            if (p == null) return;
+            if (seen != null) seen.Add(p);
+            foreach (var h in Match(p, text))
+                if (In(only, h.Key) && !hits.Any(k => k.Key.IntersectsWith(h.Key))) hits.Add(h);
+        }
+
+        // 키운 그림에서 읽은 자리를 원래 그림 좌표로 (새 목록을 만들어요 · 받은 것은 그대로)
+        static Page Moved(Page p, float k, float pad, Point origin)
+        {
+            if (p == null) return null;
+            var res = new Page(); res.Lines.AddRange(p.Lines);
+            foreach (var w in p.Words)
+                res.Words.Add(new Word { Text = w.Text, Line = w.Line, Box = new RectangleF((w.Box.X - pad) / k + origin.X, (w.Box.Y - pad) / k + origin.Y, w.Box.Width / k, w.Box.Height / k) });
+            return res;
+        }
+
+        // 한 번 더 키워 읽기('읽은 글자' 목록을 알차게 · 찾기 판단에는 안 씀)
+        internal static Page ReadBig(Bitmap shot) { using (Bitmap big = Enlarge(shot, false)) return Moved(Read(big), 2, 0, Point.Empty); }
+
+        // 읽은 글자 목록: 같은 자리는 한 번만(글자를 가장 많이 읽은 쪽 먼저) · 위에서 아래로. 한글은 글자마다 끊겨 읽혀서 붙어 있으면 이어 씀
+        internal static List<string> ReadLines(List<Page> seen, RectangleF only)
+        {
+            var rows = new List<KeyValuePair<RectangleF, string>>();
+            foreach (Page p in seen.Select(x => Only(x, only)).OrderByDescending(x => x.Words.Sum(w => w.Text.Length)))
+                foreach (var line in p.Words.GroupBy(w => w.Line))
+                {
+                    RectangleF box = line.Select(w => w.Box).Aggregate(RectangleF.Union);
+                    if (rows.Any(r => r.Key.IntersectsWith(box))) continue;
+                    var sb = new StringBuilder(); float right = 0;
+                    foreach (var w in line)
+                    {
+                        if (sb.Length > 0 && w.Box.X - right > w.Box.Height * 0.3f) sb.Append(' ');
+                        sb.Append(w.Text); right = w.Box.Right;
+                    }
+                    rows.Add(new KeyValuePair<RectangleF, string>(box, sb.ToString()));
+                }
+            return rows.OrderBy(r => r.Key.Y).ThenBy(r => r.Key.X).Select(r => r.Value).ToList();
+        }
+
+        const int Pad = 20;
+        static Bitmap Padded(Bitmap shot, Rectangle crop, int k)
+        {
+            var big = new Bitmap(crop.Width * k + Pad * 2, crop.Height * k + Pad * 2, PixelFormat.Format32bppArgb);
+            Color bg = shot.GetPixel(crop.X, crop.Y);
+            int light = (int)(0.3f * bg.R + 0.59f * bg.G + 0.11f * bg.B);
+            using (Graphics g = Graphics.FromImage(big))
+            using (var attr = Gray())
+            {
+                g.Clear(Color.FromArgb(light, light, light));
+                attr.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(shot, new Rectangle(Pad, Pad, crop.Width * k, crop.Height * k), crop.X, crop.Y, crop.Width, crop.Height, GraphicsUnit.Pixel, attr);
+            }
+            return big;
+        }
+
+        static ImageAttributes Gray()
+        {
+            var attr = new ImageAttributes();
+            attr.SetColorMatrix(new ColorMatrix(new[] {
+                new float[] { 0.3f, 0.3f, 0.3f, 0, 0 }, new float[] { 0.59f, 0.59f, 0.59f, 0, 0 }, new float[] { 0.11f, 0.11f, 0.11f, 0, 0 },
+                new float[] { 0, 0, 0, 1, 0 }, new float[] { 0, 0, 0, 0, 1 } }));
+            return attr;
+        }
+
+        // 글자 가운데가 고른 영역 안인지(영역이 비어 있으면 모두)
+        static bool In(RectangleF only, RectangleF box) { return only.IsEmpty || only.Contains(box.X + box.Width / 2, box.Y + box.Height / 2); }
+        internal static Page Only(Page page, RectangleF only)
+        {
+            if (page == null || only.IsEmpty) return page;
+            var p = new Page(); p.Words.AddRange(page.Words.Where(w => In(only, w.Box)));
+            return p;
+        }
+
+        static Bitmap Enlarge(Bitmap shot, bool gray)
+        {
+            var big = new Bitmap(shot.Width * 2, shot.Height * 2, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(big))
+            using (var attr = gray ? Gray() : new ImageAttributes())
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(shot, new Rectangle(0, 0, big.Width, big.Height), 0, 0, shot.Width, shot.Height, GraphicsUnit.Pixel, attr);
+            }
+            return big;
+        }
+
+        // 12/9 못 찾았을 때 '가장 비슷하게 읽힌 글자'와 닮은 정도(%) — 낱말이 쪼개져 읽혀도 한 줄 안에서 이어 봐요
+        internal static int Closest(Page page, string text, out string read, out RectangleF at)
+        {
+            read = ""; at = RectangleF.Empty;
+            string t = Norm(text);
+            if (t.Length == 0 || page == null) return 0;
+            int best = 0;
+            var ws = page.Words;
+            for (int i = 0; i < ws.Count; i++)
+            {
+                string acc = ""; RectangleF box = RectangleF.Empty;
+                for (int j = i; j < ws.Count && ws[j].Line == ws[i].Line && acc.Length <= t.Length + 2; j++)
+                {
+                    acc += Norm(ws[j].Text);
+                    box = box.IsEmpty ? ws[j].Box : RectangleF.Union(box, ws[j].Box);
+                    string cmp = Trim(acc);
+                    if (cmp.Length == 0) continue;
+                    int percent = 100 - 100 * Distance(cmp, t) / Math.Max(cmp.Length, t.Length);
+                    if (percent > best) { best = percent; read = cmp; at = box; }
+                }
+            }
+            return best;
+        }
+
+        static int Distance(string a, string b)
+        {
+            var row = new int[b.Length + 1];
+            for (int j = 0; j <= b.Length; j++) row[j] = j;
+            for (int i = 1; i <= a.Length; i++)
+            {
+                int diag = row[0]; row[0] = i;
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int up = row[j];
+                    row[j] = Math.Min(Math.Min(up + 1, row[j - 1] + 1), diag + (a[i - 1] == b[j - 1] ? 0 : 1));
+                    diag = up;
+                }
+            }
+            return row[b.Length];
         }
 
         // 찾는 글자와 '똑같은' 곳만(앞뒤 기호 ‘>’ ‘:’ 정도만 봐줌 · ‘다음에’처럼 더 붙은 건 아님) · 한 줄 안에서 낱말이 쪼개져 읽혀도 이어 붙여 봄
@@ -533,6 +700,7 @@ namespace CheokCheok
         internal sealed class Look
         {
             public int Find; public string Text = "", Kind = ""; public AutoPressRule Rule;
+            public Rectangle Within;   // 글자를 이 화면 영역 안에서만(비어 있으면 창 전체)
             internal static Look A(AutoPressRule r) { return new Look { Find = r.Find, Text = r.Text, Kind = r.Kind, Rule = r }; }
             internal static Look B(AutoPressRule r) { return new Look { Find = AutoPressRule.FindWord, Text = r.ElseText, Rule = r }; }
             internal string Label { get { return Find == AutoPressRule.FindShape ? "모양 버튼" : "‘" + Text + "’"; } }
@@ -778,10 +946,12 @@ namespace CheokCheok
 
         // ── 화면에 보이는 단어로 찾기: ① UI Automation 이름이 똑같은 것(어떤 종류든) ② 없으면 그 창만 찍어 Windows 글자 인식 ──
         // note: 글자 읽기 언어가 없을 때 등 안내(누르지 않음)
-        internal static List<Cand> FindWordIn(Win w, Look look, out string note)
+        internal static List<Cand> FindWordIn(Win w, Look look, out string note, bool enlarge = false)
         {
             note = null;
             var res = new List<Cand>();
+            Rectangle area = look.Within.IsEmpty ? w.Rect : Rectangle.Intersect(w.Rect, look.Within);
+            if (area.IsEmpty) return res;
             try
             {
                 UIA.AutomationElement root = UIA.AutomationElement.FromHandle(w.Handle);
@@ -800,7 +970,7 @@ namespace CheokCheok
                             if (b.IsEmpty || b.Width < 2 || b.Height < 2) continue;
                             var c = new Cand { Win = w, El = el, Bounds = new Rectangle((int)b.X, (int)b.Y, (int)b.Width, (int)b.Height) };
                             c.Screen = new Point(c.Bounds.X + c.Bounds.Width / 2, c.Bounds.Y + c.Bounds.Height / 2);
-                            if (!w.Rect.Contains(c.Screen)) continue;
+                            if (!area.Contains(c.Screen)) continue;
                             c.Names = NamesAround(el);
                             raw.Add(c);
                         }
@@ -819,15 +989,21 @@ namespace CheokCheok
             {
                 if (shot == null) return res;
                 AutoPressOcr.Page page;
-                try { page = AutoPressOcr.Read(shot); }
+                List<KeyValuePair<RectangleF, string>> found = null;
+                try
+                {
+                    RectangleF only = look.Within.IsEmpty ? RectangleF.Empty : new RectangleF(area.X - rect.X, area.Y - rect.Y, area.Width, area.Height);
+                    if (enlarge) found = AutoPressOcr.Find(shot, look.Text, out page, only);   // 매크로 글자 단계: 작은 글자는 키워서 다시
+                    else { page = AutoPressOcr.Read(shot); if (page != null) found = AutoPressOcr.Match(page, look.Text); }
+                }
                 catch (Exception e) { note = "⚠ 글자 읽기 문제: " + e.Message; return res; }
                 if (page == null) { note = "⚠ 이 PC에 글자 읽기(한국어 OCR) 언어가 없어 화면 글자를 못 읽어요"; return res; }
-                foreach (var hit in AutoPressOcr.Match(page, look.Text))
+                foreach (var hit in found)
                 {
                     RectangleF bx = hit.Key;
                     var c = new Cand { Win = w, Bounds = new Rectangle(rect.X + (int)bx.X, rect.Y + (int)bx.Y, Math.Max(2, (int)bx.Width), Math.Max(2, (int)bx.Height)) };
                     c.Screen = new Point(c.Bounds.X + c.Bounds.Width / 2, c.Bounds.Y + c.Bounds.Height / 2);
-                    if (!w.Rect.Contains(c.Screen)) continue;
+                    if (!area.Contains(c.Screen)) continue;
                     c.Names.Add(hit.Value);                                       // 그 글자가 있는 줄 전체도 위험 낱말 검사
                     try
                     {
@@ -1119,22 +1295,63 @@ namespace CheokCheok
             catch { return ""; }
         }
 
+        // 👀 위치만 보기: 지금은 척척이 맨 앞이라, 바로 뒤에 있던 창(영역을 골랐으면 그 영역에 걸친 창)을 '맨 앞 창'으로 봐요
+        internal static IntPtr WindowBehind(Rectangle within)
+        {
+            IntPtr found = IntPtr.Zero;
+            uint me = (uint)Process.GetCurrentProcess().Id;
+            EnumWindows(delegate (IntPtr h, IntPtr l)
+            {
+                if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+                uint pid; GetWindowThreadProcessId(h, out pid);
+                if (pid == me) return true;
+                if ((GetWindowLong(h, -20) & (0x80 | 0x20 | 0x8)) != 0) return true;   // 도구 창 · 마우스 통과 · 늘 위(작업 표시줄·겹침 표시)
+                string t = TitleOf(h);
+                if (t.Length == 0 || t == "Program Manager") return true;
+                WRect wr; if (!GetWindowRect(h, out wr) || wr.R - wr.L < 200 || wr.B - wr.T < 100) return true;
+                if (!within.IsEmpty && !within.IntersectsWith(Rectangle.FromLTRB(wr.L, wr.T, wr.R, wr.B))) return true;
+                found = h;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+        internal static Func<Rectangle, IntPtr> Behind = WindowBehind;   // 시험에서는 시험 창으로 바꿔요
+        internal static string TitleFor(IntPtr h) { return h == IntPtr.Zero ? "" : TitleOf(h); }
+
         // ── 📝 매크로 단계 '이 단어가 보이면 클릭': 맨 앞 창 안에서 그 글자를 찾아(최대 timeoutSec초) 배경 누르기 → 안 되면 매크로의 클릭으로 ──
         // 막는 창 목록·둘 이상이면 안 누름은 조건 자동 누르기와 같음. 결과는 한 줄(✅로 시작하면 누름).
-        internal static string MacroWord(string word, int timeoutSec, Func<bool> cancelled, Func<Point, bool> click)
+        internal static Func<IntPtr> FrontHandle = GetForegroundWindow;   // 시험에서는 시험 창으로 바꿔요
+        internal static string MacroWord(string word, int timeoutSec, Func<bool> cancelled, Func<Point, bool> click, string area = "front")
+        {
+            return MacroWordRun(word, timeoutSec, cancelled, click, area, null, false);
+        }
+        internal const int ShowBeforeClickMs = 400;          // 자리를 먼저 보여 주고 이만큼 뒤에 눌러요
+        // show = 누를 자리(화면 좌표) 표시 · lookOnly = 누르지 않고 한 번 찾아 자리만(front = 어느 창에서 찾을지)
+        internal static string MacroWordRun(string word, int timeoutSec, Func<bool> cancelled, Func<Point, bool> click, string area,
+            Action<Rectangle> show, bool lookOnly, Func<IntPtr> front = null)
+        {
+            try { return MacroWordRunCore(word, timeoutSec, cancelled, click, area, show, lookOnly, front); }
+            finally { FindFx.End(); }   // 효과 C: 어떻게 끝나든 훑는 빛·'다시 찾는 중' 표시는 걷어요(설정 › 움직임 › 글자 찾기 빛·밑줄)
+        }
+        static string MacroWordRunCore(string word, int timeoutSec, Func<bool> cancelled, Func<Point, bool> click, string area,
+            Action<Rectangle> show, bool lookOnly, Func<IntPtr> front)
         {
             word = (word ?? "").Trim();
             if (word.Length == 0) return "⚠ 찾을 글자가 비어 있어요";
             string bad = AutoPressSafety.Danger(word);
             if (bad != null) return "⛔ ‘" + bad + "’ 낱말은 자동으로 누르지 않아요";
             var look = new Look { Find = AutoPressRule.FindWord, Text = word };
+            bool picked = area != null && area.StartsWith("r:");
+            if (picked && !ImageFind.TryRect(area.Substring(2), out look.Within)) return "⚠ 찾는 범위를 읽을 수 없어 안 눌렀어요\n→ 매크로 편집에서 '영역 고르기'로 다시 골라 주세요.";
             var sw = Stopwatch.StartNew();
             uint me = (uint)Process.GetCurrentProcess().Id;
-            string last = "⏱ " + Math.Max(1, timeoutSec) + "초 안에 ‘" + word + "’" + AutoPressRule.Josa(word, "이", "가") + " 안 보여서 건너뛰었어요";
+            string last = "⏱ " + Math.Max(1, timeoutSec) + "초 안에 " + (picked ? "고른 영역에서 " : "") + "‘" + word + "’" + AutoPressRule.Josa(word, "이", "가") + " 안 보여서 건너뛰었어요\n→ 매크로 편집에서 이 동작의 '지금 찾아보기'로 확인하고, 계속 못 읽으면 '그림 보이면 클릭'으로 찍어 주세요.";
+            bool swept = false; Rectangle seen = Rectangle.Empty;   // 효과 C: 처음 한 번만 훑는 빛 · 못 찾았을 때 시계를 둘 창 자리
             do
             {
                 if (cancelled()) return "⏹ 멈췄어요";
-                IntPtr fg = GetForegroundWindow();
+                IntPtr fg = (front ?? FrontHandle)();
                 IntPtr top = fg == IntPtr.Zero ? IntPtr.Zero : GetAncestor(fg, 2);
                 uint pid = 0; if (top != IntPtr.Zero) GetWindowThreadProcessId(top, out pid);
                 WRect wr;
@@ -1144,9 +1361,15 @@ namespace CheokCheok
                     string b1 = AutoPressSafety.Danger(w.Title);
                     if (b1 != null) return "⛔ 창 제목에 ‘" + b1 + "’이(가) 있어 안 눌렀어요";
                     if (AutoPressSafety.BlockedProcess(w.Proc)) return "⛔ 보안·설치 관련 프로그램이라 안 눌렀어요";
-                    string note; var hits = FindWordIn(w, look, out note);
-                    if (hits.Count > 1) return "🤔 ‘" + word + "’" + AutoPressRule.Josa(word, "이", "가") + " " + hits.Count + "개 보여서 안 눌렀어요";
-                    if (note != null && hits.Count == 0 && note.StartsWith("⚠ 이 PC")) return note;
+                    seen = picked && !look.Within.IsEmpty ? look.Within : w.Rect;
+                    if (!swept) { swept = true; FindFx.Sweep(seen); }
+                    string note; var hits = FindWordIn(w, look, out note, true);
+                    if (hits.Count > 1)
+                    {
+                        if (lookOnly && show != null) foreach (var h in hits.Take(5)) show(h.Bounds);
+                        return "🤔 ‘" + word + "’" + AutoPressRule.Josa(word, "이", "가") + " " + hits.Count + "개 보여서 안 눌렀어요";
+                    }
+                    if (note != null && hits.Count == 0 && (lookOnly || note.StartsWith("⚠ 이 PC"))) return note;
                     if (hits.Count == 1)
                     {
                         Cand c = hits[0]; c.Look = look;
@@ -1154,12 +1377,25 @@ namespace CheokCheok
                         {
                             string b2 = AutoPressSafety.Danger(c.Names.ToArray());
                             if (b2 != null) return "⛔ 글자 둘레에 ‘" + b2 + "’이(가) 있어 안 눌렀어요";
+                            if (show != null) show(c.Bounds);
+                            if (lookOnly) return "👀 ‘" + word + "’ 자리를 찾았어요 (" + c.Screen.X + ", " + c.Screen.Y + ")";
                             if (DryRun) return "✅ 시험(안 누름) " + c.Screen.X + "," + c.Screen.Y;
-                            if (Invoke(c)) return "✅ ‘" + word + "’ 배경 누르기";
-                            return click(c.Screen) ? "✅ ‘" + word + "’ 클릭" : "⏹ 멈췄어요";
+                            if (show != null)
+                            {
+                                for (int i = 0; i < ShowBeforeClickMs / 100 && !cancelled(); i++) Thread.Sleep(100);
+                                if (cancelled()) return "⏹ 멈췄어요";
+                                if (!OnTop(top, c.Screen)) continue;       // 그 사이 다른 창이 덮었으면 처음부터
+                            }
+                            if (Invoke(c)) { FindFx.Clicked(); return "✅ ‘" + word + "’ 배경 누르기"; }
+                            bool clickedOk = click(c.Screen);
+                            if (clickedOk) FindFx.Clicked();
+                            return clickedOk ? "✅ ‘" + word + "’ 클릭" : "⏹ 멈췄어요";
                         }
+                        if (lookOnly) return "⚠ 글자는 있는데 다른 창에 가려져 있어요";
                     }
                 }
+                if (lookOnly) return top == IntPtr.Zero ? "⚠ 찾아볼 창이 없어요" : "⚠ " + (picked ? "고른 영역에서 " : "") + "‘" + word + "’" + AutoPressRule.Josa(word, "을", "를") + " 못 찾았어요";
+                if (!seen.IsEmpty) FindFx.Miss((int)Math.Ceiling(Math.Max(0, Math.Max(1, timeoutSec) - sw.ElapsedMilliseconds / 1000.0)), seen);   // 효과 C: 다시 찾는 중 시계
                 for (int i = 0; i < 7 && !cancelled(); i++) Thread.Sleep(100);
             } while (sw.ElapsedMilliseconds < Math.Max(1, timeoutSec) * 1000L);
             return last;
@@ -1235,7 +1471,7 @@ namespace CheokCheok
             return name;
         }
 
-        // 지금 보이는 창 제목(고르기용)
+        // 지금 보이는 창 제목(고르기용) — 열려 있는 창 목록
         internal static List<string> OpenWindowTitles() { return PicMatch.OpenWindowTitles().Where(t => AutoPressSafety.Danger(t) == null).ToList(); }
 
         // 시험용: 상태·한도 비우기
@@ -1245,16 +1481,46 @@ namespace CheokCheok
     // 🧪 '누를 뻔한 곳' 잠깐 보여 주기: 빨간 테두리 · 마우스 통과 · 초점 안 뺏음 · 3초 뒤 사라짐
     internal sealed class AutoPressSpot : Form
     {
-        static AutoPressSpot last;
+        internal static readonly List<AutoPressSpot> Marks = new List<AutoPressSpot>();
+        internal static readonly Color Red = Color.FromArgb(230, 40, 40), Orange = Color.FromArgb(235, 130, 0);
         readonly System.Windows.Forms.Timer life = new System.Windows.Forms.Timer { Interval = 3000 };
-        AutoPressSpot(Rectangle r)
+        readonly Color color;
+        internal readonly string Caption;
+        Rectangle frame, tag;
+        bool dot;                       // 누를 곳(가운데) 점
+        internal const int PressMs = 1500;
+        // 🎯 실행·위치만 보기: 누를 자리를 테두리 + 가운데 점 + 낱말로 잠깐 (마우스 통과라 클릭을 안 가로채요)
+        internal static void Press(Rectangle r, string word, int ms = PressMs)
+        {
+            if (r.Width <= 0 || r.Height <= 0) return;
+            var spot = new AutoPressSpot(r, Red, "여기 누름 · ‘" + word + "’");
+            spot.dot = true;
+            spot.life.Stop(); spot.life.Interval = ms; spot.life.Start();
+            Marks.Add(spot);
+            spot.Show();
+        }
+        AutoPressSpot(Rectangle r, Color color, string caption)
         {
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
             BackColor = Color.Magenta; TransparencyKey = Color.Magenta;
-            r.Inflate(6, 6); Bounds = r;
+            this.color = color; Caption = caption;
+            r.Inflate(6, 6);
+            Rectangle box = r;
+            if (!string.IsNullOrEmpty(caption))
+            {
+                // 12/9 테두리 위(자리가 없으면 아래)에 '92%' 같은 글을 붙여요
+                Size s = TextRenderer.MeasureText(caption, Theme.Bold(10f)); s.Width += 8; s.Height += 4;
+                bool above = r.Y - s.Height >= SystemInformation.VirtualScreen.Y;
+                box = new Rectangle(r.X, above ? r.Y - s.Height : r.Y, Math.Max(r.Width, s.Width), r.Height + s.Height);
+                tag = new Rectangle(0, above ? 0 : r.Height, s.Width, s.Height);
+                frame = new Rectangle(0, above ? s.Height : 0, r.Width, r.Height);
+                life.Interval = 5000;
+            }
+            else frame = new Rectangle(0, 0, r.Width, r.Height);
+            Bounds = box;
             life.Tick += delegate { Close(); };
             life.Start();
-            Disposed += delegate { life.Dispose(); };
+            Disposed += delegate { life.Dispose(); Marks.Remove(this); };
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -1263,14 +1529,26 @@ namespace CheokCheok
         }
         protected override void OnPaint(PaintEventArgs e)
         {
-            using (var pen = new Pen(Color.FromArgb(230, 40, 40), 3)) e.Graphics.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+            using (var pen = new Pen(color, 3)) e.Graphics.DrawRectangle(pen, frame.X + 1, frame.Y + 1, frame.Width - 3, frame.Height - 3);
+            if (dot)
+            {
+                var at = new Rectangle(frame.X + frame.Width / 2 - 5, frame.Y + frame.Height / 2 - 5, 10, 10);
+                using (var fill = new SolidBrush(color)) e.Graphics.FillEllipse(fill, at);
+                e.Graphics.DrawEllipse(Pens.White, at);
+            }
+            if (string.IsNullOrEmpty(Caption)) return;
+            using (var fill = new SolidBrush(color)) e.Graphics.FillRectangle(fill, tag);
+            TextRenderer.DrawText(e.Graphics, Caption, Theme.Bold(10f), tag, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
-        internal static void Flash(Rectangle r)
+        internal static void Flash(Rectangle r) { Clear(); Add(r, Red, null); }
+        internal static void Clear() { foreach (AutoPressSpot s in Marks.ToArray()) s.Close(); Marks.Clear(); }
+        // 먼저 보인 표시를 두고 하나 더(찾은 곳 + 비슷한 곳)
+        internal static void Add(Rectangle r, Color color, string caption)
         {
             if (r.Width <= 0 || r.Height <= 0) return;
-            if (last != null && !last.IsDisposed) last.Close();
-            last = new AutoPressSpot(r);
-            last.Show();
+            var spot = new AutoPressSpot(r, color, caption);
+            Marks.Add(spot);
+            spot.Show();
         }
     }
 
@@ -1278,30 +1556,47 @@ namespace CheokCheok
     internal sealed class AutoPressForm : WorkToolForm
     {
         readonly ListView list = new ListView { View = View.Details, CheckBoxes = true, FullRowSelect = true, HideSelection = false, MultiSelect = false };
-        readonly Label help = new Label { AutoSize = false, ForeColor = Theme.Ink };
-        readonly Label recent = new Label { AutoSize = false, ForeColor = Theme.Ink };
+        readonly Label recent = new Label { AutoSize = false, ForeColor = Theme.Sub, Font = Theme.Font(9f), UseMnemonic = false };
+        readonly FamilyCard listCard = new FamilyCard("조건 목록") { Dock = DockStyle.Fill };
+        const string Guide = "원하는 버튼·글자가 화면에 나타나면 척척이 대신 눌러요. ‘버튼 가리켜 추가’는 그 버튼을 한 번 클릭해 등록(그때는 안 눌러요), ‘단어로 추가’는 ‘다음’ 같은 글자를 적어 등록해요.\n"
+            + "새 규칙은 시험 모드로 시작해요(보이면 알림·기록만). 한 주쯤 지켜본 뒤 고치기에서 ‘진짜 누르기’로 바꾸세요. 결제·로그인·약관·삭제·보안 창은 늘 안 눌러요 · 급하면 ‘모두 멈춤’(Ctrl+Alt+F10도 같음).";
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer { Interval = 700 };
         readonly Func<string[]> macroNames;
         bool filling, ready;
         internal static Func<Point?> PickPoint = delegate { return MacroClickCapture.Pick(null); };   // 시험에서 가짜 점으로 바꿈
 
-        internal AutoPressForm(Func<string[]> macroNames) : base("조건 자동 누르기", 620)
+        internal AutoPressForm(Func<string[]> macroNames) : base("조건 자동 누르기", 620, Guide)
         {
             this.macroNames = macroNames;
             ClientSize = new Size(860, ClientSize.Height); MinimumSize = new Size(780, ClientSize.Height + 40);
-            help.Text = "원하는 버튼·글자가 화면에 나타나면 척척이 대신 눌러요. ‘버튼 가리켜 추가’는 그 버튼을 한 번 클릭해 등록(그때는 안 눌러요), ‘단어로 추가’는 ‘다음’ 같은 글자를 적어 등록해요.\n"
-                + "새 규칙은 시험 모드로 시작해요(보이면 알림·기록만). 한 주쯤 지켜본 뒤 고치기에서 ‘진짜 누르기’로 바꾸세요. 결제·로그인·약관·삭제·보안 창은 늘 안 눌러요 · 급하면 ‘⛔ 모두 멈춤’(Ctrl+Alt+F10도 같음).";
-            AddField("쓰는 법", help, 92);
-            list.Columns.Add("켬 · 이름", 110); list.Columns.Add("창", 100); list.Columns.Add("조건", 230);
+            list.Columns.Add("켬 · 이름", 130); list.Columns.Add("창", 110); list.Columns.Add("조건", 220);
             list.Columns.Add("방식", 70); list.Columns.Add("몇 번", 80); list.Columns.Add("지금 상태", 200);
-            AddField("조건 목록", list, 226);
-            AddField("최근 기록", recent, 70);
-            help.Dock = DockStyle.Fill; list.Dock = DockStyle.Fill; recent.Dock = DockStyle.Fill;   // 칸 높이만큼 다 쓰기(안 하면 글이 잘림)
-            AddAction("⛔ 모두 멈춤", 112, delegate { int n = AutoPress.StopAll("⛔ 모두 멈춤으로 껐어요"); Fill(); result.Text = n > 0 ? "켜져 있던 조건 " + n + "개를 모두 껐어요." : "켜져 있는 조건이 없어요."; }, false);
-            AddAction("지우기", 74, DeleteSelected, false);
-            AddAction("고치기", 74, EditSelected, false);
-            AddAction("단어로 추가", 110, AddByWord, false);
-            AddAction("버튼 가리켜 추가", 160, AddByPointing, true);
+            list.AccessibleName = "조건 목록"; recent.AccessibleName = "최근 기록";
+            list.Dock = DockStyle.Fill; recent.Dock = DockStyle.Fill;
+            var tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, WrapContents = false, Padding = new Padding(0, 8, 0, 0) };
+            var tips = new ToolTip { AutoPopDelay = 15000 };
+            Disposed += delegate { tips.Dispose(); };
+            Action<string, FamilyKind, Action, string> tool = delegate (string text, FamilyKind kind, Action click, string tip)
+            {
+                var b = new FamilyButton(text, kind);
+                b.Click += delegate { click(); };
+                tips.SetToolTip(b, tip);
+                tools.Controls.Add(b);
+            };
+            tool("＋ 버튼 가리켜 추가", FamilyKind.Primary, AddByPointing, "누를 버튼을 한 번 클릭해 등록해요. 그때는 실제로 누르지 않아요.");
+            tool("＋ 단어로 추가", FamilyKind.Normal, AddByWord, "‘다음’ 같은 글자를 적어 등록해요.");
+            tool("고치기", FamilyKind.Normal, EditSelected, "고른 조건을 바꿔요. 두 번 눌러도 돼요.");
+            tool("지우기", FamilyKind.Danger, DeleteSelected, "고른 조건을 지워요. 먼저 물어봐요.");
+            listCard.Controls.Add(list); listCard.Controls.Add(tools);
+            list.BringToFront();
+            var recentCard = new FamilyCard("최근 기록") { Dock = DockStyle.Bottom, Height = 104 };
+            recentCard.Controls.Add(recent);
+            recent.BringToFront();
+            Body.Controls.Add(listCard);
+            Body.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 8 });
+            Body.Controls.Add(recentCard);
+            tips.SetToolTip(AddAction("■ 모두 멈춤 (Ctrl+Alt+F10)", 112, delegate { int n = AutoPress.StopAll("⛔ 모두 멈춤으로 껐어요"); Fill(); result.Text = n > 0 ? "켜져 있던 조건 " + n + "개를 모두 껐어요." : "켜져 있는 조건이 없어요."; }, false),
+                "켜져 있는 조건을 한 번에 모두 꺼요.");
             // 창이 처음 그려질 때(목록 손잡이 만들기) 체크 이벤트가 저절로 오므로, 화면에 다 뜬 뒤 사람이 바꾼 것만 받음 · 목록 다시 채우기는 이벤트 밖에서
             list.ItemChecked += delegate (object s, ItemCheckedEventArgs e)
             {
@@ -1311,7 +1606,7 @@ namespace CheokCheok
                 AutoPress.SetOn(id, on);
                 BeginInvoke(new Action(Fill));
             };
-            Shown += delegate { ready = true; };
+            Shown += delegate { ready = true; list.BackColor = Family.Card; };
             list.DoubleClick += delegate { EditSelected(); };
             tick.Tick += delegate { RefreshStates(); };
             tick.Start();
@@ -1319,7 +1614,7 @@ namespace CheokCheok
             Fill();
         }
 
-        static string ModeText(AutoPressRule r) { return (r.Test ? "🧪 시험" : "누르기") + (r.MacroSlot < 0 ? "" : " → M" + Slots.Nums[r.MacroSlot]); }
+        static string ModeText(AutoPressRule r) { return (r.Test ? "시험" : "누르기") + (r.MacroSlot < 0 ? "" : " → M" + Slots.Nums[r.MacroSlot]); }
 
         internal void Fill()
         {
@@ -1335,7 +1630,8 @@ namespace CheokCheok
                 it.SubItems.Add((cut > 0 ? sentence.Substring(0, cut) : sentence) + (r.RealClick ? " · 진짜 클릭 허용" : ""));
                 it.SubItems.Add(ModeText(r));
                 it.SubItems.Add(r.RepeatText);
-                it.SubItems.Add(StateText(r));
+                it.UseItemStyleForSubItems = false;
+                SetState(it.SubItems.Add(""), StateText(r));
                 it.ToolTipText = r.Sentence;
                 if (r.Id == sel) it.Selected = true;
                 list.Items.Add(it);
@@ -1356,6 +1652,14 @@ namespace CheokCheok
             return s + last;
         }
 
+        // 상태 그림글자는 색 점으로
+        static void SetState(ListViewItem.ListViewSubItem cell, string raw)
+        {
+            string rest; Color dot;
+            if (Family.Split(raw, out rest, out dot)) { raw = "● " + rest; if (cell.ForeColor != dot) cell.ForeColor = dot; }
+            if (cell.Text != raw) cell.Text = raw;
+        }
+
         void RefreshStates()
         {
             if (IsDisposed) return;
@@ -1365,10 +1669,10 @@ namespace CheokCheok
                 string id = it.Tag as string; AutoPressRule r;
                 if (id == null || !snap.TryGetValue(id, out r)) continue;
                 if (it.Checked != r.On) { filling = true; it.Checked = r.On; filling = false; }
-                string s = StateText(r);
-                if (it.SubItems.Count > 5 && it.SubItems[5].Text != s) it.SubItems[5].Text = s;
+                if (it.SubItems.Count > 5) SetState(it.SubItems[5], StateText(r));
             }
             int on = snap.Values.Count(x => x.On);
+            listCard.Info.Text = (on > 0 ? "🟢 " : "⚪ ") + "켜짐 " + on + " · 꺼짐 " + (snap.Count - on);
             string all = on == 0 ? "⚪ 켜진 조건이 없어요" : AutoPress.Overall + " · 켜진 조건 " + on + "개";
             if (result.Text != all && !result.Text.StartsWith("켜져 있던") && !result.Text.StartsWith("⚠") && !result.Text.StartsWith("추가") && !result.Text.StartsWith("고쳤")) result.Text = all;
             string rec = AutoPress.LastLog(3);
@@ -1461,10 +1765,11 @@ namespace CheokCheok
                 + "진짜 누르기에서도 결제·로그인·약관·삭제·보안 창은 늘 막고, 둘 이상 보이거나 확실하지 않으면 안 눌러요.", "조건 자동 누르기 · 진짜 누르기", MessageBoxButtons.YesNo) == DialogResult.Yes;
         };
 
-        internal AutoPressEditForm(AutoPressRule r, Bitmap newPhoto, string[] macroNames) : base("조건 자동 누르기 · 조건", 820)
+        internal AutoPressEditForm(AutoPressRule r, Bitmap newPhoto, string[] macroNames)
+            : base("조건 자동 누르기 · 조건", 820, "무엇이 보이면 누를지 정해요. 새 규칙은 시험 모드로 시작해요.", "조건")
         {
             Rule = r.Copy();
-            ClientSize = new Size(660, ClientSize.Height);
+            ClientSize = new Size(700, ClientSize.Height);
             name.Text = r.Name; win.Text = r.WinKey; text.Text = r.Text; elseText.Text = r.ElseText;
             onlyProc.Text = r.Proc.Length > 0 ? "‘" + r.Proc + "’ 프로그램 창에서만" : "프로그램을 가리지 않음";
             onlyProc.Checked = r.Proc.Length > 0; onlyProc.Enabled = r.Proc.Length > 0;
@@ -1495,7 +1800,7 @@ namespace CheokCheok
             sentence.Dock = DockStyle.Fill;
             AddField("이름", name);
             AddField("어느 창", win);
-            var pickWin = Ui.SubButton("열린 창에서 고르기 ▾", new Rectangle(0, 0, 200, 31));
+            var pickWin = new FamilyButton("열린 창에서 고르기 ▾", FamilyKind.Normal);
             pickWin.Click += delegate { PickMenu().Show(pickWin, new Point(0, pickWin.Height)); };
             AddField("", pickWin);
             AddField("프로그램", onlyProc);
@@ -1540,6 +1845,8 @@ namespace CheokCheok
                 SyncEnabled();
             };
             SyncEnabled();
+            string opened = Collect().Serialize();
+            SaveOrCancel(delegate { return Collect().Serialize() != opened; }, Keep);
         }
 
         int FindSel { get { return how.SelectedIndex >= 0 && how.SelectedIndex < howMap.Length ? howMap[how.SelectedIndex] : AutoPressRule.FindButton; } }
@@ -1586,10 +1893,15 @@ namespace CheokCheok
 
         void SaveAndClose()
         {
+            if (Keep()) Close();
+        }
+
+        bool Keep()
+        {
             var r = Collect();
             string err = Check(r);
-            if (err != null) { result.Text = "⚠ " + err; return; }
-            Rule = r; DialogResult = DialogResult.OK; Close();
+            if (err != null) { result.Text = "⚠ " + err; return false; }
+            Rule = r; DialogResult = DialogResult.OK; return true;
         }
 
         // 저장 전에 막을 것: 빈 창·빈 글자 · 위험한 낱말(아니면 쪽도) · 사진 없는 모양 조건

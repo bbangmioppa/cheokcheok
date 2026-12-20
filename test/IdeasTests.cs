@@ -38,12 +38,10 @@ internal static class IdeasTests
                 Store.SetBool("매크로사람우선", false);
                 Formats();
                 Speed();
-                Tables();
-                Xlsx();
                 Finder();
                 FinderRun();
                 Engine();
-                ListEnd();
+                Clicks();
                 Screens();
                 Schedule();
                 Motions();
@@ -108,18 +106,40 @@ internal static class IdeasTests
         File.WriteAllText(Path.Combine(tmp, "매크로.txt"), meta, new UTF8Encoding(true));
         var book = new MacroBook();
         book.Load();
-        Check(book.Items[0].Name == "인사" && book.Items[0].Repeat == 3 && book.Items[0].Speed == "2" && book.Items[0].Gap == 700 && !book.Items[0].HasList, "⑪ 옛 매크로 목록 줄을 그대로 읽어요(연결 안 함)");
+        Check(book.Items[0].Name == "인사" && book.Items[0].Repeat == 3 && book.Items[0].Speed == "2" && book.Items[0].Gap == 700, "⑪ 옛 매크로 목록 줄을 그대로 읽어요");
         book.SaveMeta();
         string[] before = File.ReadAllLines(Path.Combine(tmp, "매크로.txt"), Encoding.UTF8).Skip(1).Take(2).ToArray();
         string[] expect = meta.Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries).Skip(1).Take(2).ToArray();
-        Check(before.SequenceEqual(expect), "⑪ 목록 안 쓰는 매크로의 저장 줄은 옛 모양과 글자까지 같아요");
-        book.Items[0].ListFile = "C:\\x\\명단.xlsx"; book.Items[0].ListSheet = "시트1"; book.Items[0].ListHeader = false; book.Items[0].ListEmpty = 1;
+        Check(before.SequenceEqual(expect), "⑪ 시간 반복 안 쓰는 매크로의 저장 줄은 옛 모양과 글자까지 같아요");
+        // 시간 반복 값은 14칸 자리 그대로(9~12번째는 옛 '표 연결' 자리)
+        book.Items[0].Mode = MacroRepeatMode.Duration; book.Items[0].RepeatSeconds = 90;
         book.SaveMeta();
         var book2 = new MacroBook(); book2.Load();
         Macro m0 = book2.Items[0];
-        Check(m0.HasList && m0.ListFile == "C:\\x\\명단.xlsx" && m0.ListSheet == "시트1" && !m0.ListHeader && m0.ListEmpty == 1 && m0.AppName == "notepad.exe", "⑪ 목록 연결 설정이 저장·읽기돼요");
         string metaLine = File.ReadAllLines(Path.Combine(tmp, "매크로.txt"), Encoding.UTF8)[1];
-        Check(metaLine.Split('\t').Take(8).SequenceEqual(expect[0].Split('\t')), "⑪ 목록 칸은 8칸 뒤에만 붙어요(옛 프로그램은 앞 8칸만 읽음)");
+        Check(m0.Mode == MacroRepeatMode.Duration && m0.RepeatSeconds == 90 && m0.AppName == "notepad.exe" && metaLine.Split('\t').Length == 14, "⑪ 시간 반복 값이 저장·읽기돼요(칸 14개)");
+
+        // 예전에 표를 연결했던 줄: 연결 칸을 그대로 보존하고, {열이름}이 남아 있으면 실행하지 않음
+        File.WriteAllText(Path.Combine(tmp, "매크로.txt"), "# x\r\nM1=표매크로\t1\t0\t500\t\t0\t0\t\tC:\\\\x\\\\list.csv\t\t1\t0\r\n", new UTF8Encoding(true));
+        var old1 = new MacroBook(); old1.Load(); old1.SaveMeta();
+        var old2 = new MacroBook(); old2.Load();
+        Check(old2.Items[0].OldList.Length > 0 && old2.Items[0].OldList == old1.Items[0].OldList && File.ReadAllLines(Path.Combine(tmp, "매크로.txt"), Encoding.UTF8)[1].Split('\t').Length == 12, "⑪ 옛 표 연결 칸은 저장해도 안 사라져요");
+        var sent = new StringBuilder();
+        Sender.TextTest = delegate(char ch) { lock (sent) sent.Append(ch); };
+        var blocked = old2.Items[0];
+        blocked.Steps.Clear(); blocked.Steps.Add(new MacroStep { Text = "[{이름}]" });
+        using (var form = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(10, 10), ShowInTaskbar = false })
+        {
+            form.Show(); Pump(100);
+            var engine = new MacroEngine();
+            engine.Play(blocked, "표매크로", form); Pump(500);
+            Check(!engine.Playing && sent.Length == 0, "⑪ 옛 표 매크로의 {열이름}은 글자 그대로 입력하지 않아요");
+            Check(Macro.HasBlank("{} {이름}") && Macro.HasBlank("{{이름}}") && !Macro.HasBlank("{} 그냥") && !Macro.HasBlank(null), "⑪ 빈 괄호 뒤의 {열이름}도 잡아요");
+            blocked.Steps[0].Text = "그냥 글";
+            RunAndWait(engine, blocked, form, "표매크로");
+            Check(sent.ToString() == "그냥 글", "⑪ {…}를 고치면 실행돼요: " + sent);
+        }
+        Sender.TextTest = null;
 
         // 동작 파일 통째 왕복(옛 줄 + 새 줄)
         book2.Items[1].Steps = old.Select(l => MacroStep.Load(l)).ToList();
@@ -147,101 +167,6 @@ internal static class IdeasTests
         Check(MacroSpeed.StopOf("0.5") == 0 && MacroSpeed.StopOf("1") == 2 && MacroSpeed.StopOf("2") == 4 && MacroSpeed.StopOf("4") == 5 && MacroSpeed.StopOf("0") == 6 && MacroSpeed.StopOf("망가진값") == 2,
             "⑫ 옛 빠르기 값(0.5·1·2·4·0)이 슬라이더 자리에 맞게 읽혀요");
         Check(MacroSpeed.Values.Length == MacroSpeed.Labels.Length, "⑫ 슬라이더 칸 수와 안내 글 수가 같아요");
-    }
-
-    // ───── ⑪ 표 읽기 ─────
-    static void Tables()
-    {
-        string err;
-        string csv = Path.Combine(tmp, "t1.csv");
-        File.WriteAllText(csv, "이름,전화,메모\r\n김철수,010-1111-2222,\"줄\n바꿈, 쉼표\"\r\n,,\r\n이영희,010-3333-4444,끝\r\n", new UTF8Encoding(true));
-        MacroTable t = MacroTable.Read(csv, "", true, out err);
-        Check(t != null && t.Columns.SequenceEqual(new[] { "이름", "전화", "메모" }) && t.Rows.Count == 3, "⑪ CSV(UTF-8·따옴표·줄바꿈) 읽기: 열 3 · 줄 3 (" + err + ")");
-        Check(t != null && t.Rows[0][2] == "줄\n바꿈, 쉼표", "⑪ 따옴표 안의 줄바꿈·쉼표 보존");
-        Check(t != null && t.IsEmptyRow(1) && !t.IsEmptyRow(0), "⑪ 빈 줄 찾기");
-        Check(t != null && t.Apply("{이름}님 {전화} 줄{번호}/{줄수} {{끝}}", 0, 1) == "김철수님 010-1111-2222 줄1/3 {끝}", "⑪ {열이름}·{번호}·{줄수}·{{ }} 바꾸기: " + (t != null ? t.Apply("{이름}님 {전화} 줄{번호}/{줄수} {{끝}}", 0, 1) : ""));
-        Check(t != null && t.Apply("{A}-{b}", 2, 3) == "이영희-010-3333-4444", "⑪ 열 글자({A}·{b})로도 읽어요");
-        var unknown = t.UnknownNames("{이름} {없는열} {번호}");
-        Check(unknown.Count == 1 && unknown[0] == "없는열", "⑪ 없는 열 이름 미리 알려줘요");
-        Check(t.BadValue(0, t.UsedColumns(new[] { "{이름}" })) == null && t.IsEmptyRow(1), "⑪ 값이 있는 줄은 문제 없음 · 빈 줄은 IsEmptyRow 로 구분");
-        var longRow = new MacroTable(); longRow.Columns.Add("긴칸"); longRow.Rows.Add(new[] { new string('가', 5000) });
-        Check(longRow.BadValue(0, new List<int> { 0 }) != null, "⑪ 너무 긴 값은 쓸 수 없는 줄로 알려줘요");
-
-        string cp949 = Path.Combine(tmp, "t2.csv");
-        File.WriteAllBytes(cp949, Encoding.GetEncoding(949).GetBytes("이름;나이\r\n홍길동;30\r\n"));
-        MacroTable t2 = MacroTable.Read(cp949, "", true, out err);
-        Check(t2 != null && t2.Columns[0] == "이름" && t2.Rows[0][0] == "홍길동" && t2.Columns.Count == 2, "⑪ CP949 + 세미콜론 구분 자동 인식 (" + err + ")");
-        string tab = Path.Combine(tmp, "t3.txt");
-        File.WriteAllText(tab, "A1\tB1\r\nA2\tB2", new UTF8Encoding(false));
-        MacroTable t3 = MacroTable.Read(tab, "", false, out err);
-        Check(t3 != null && t3.Rows.Count == 2 && t3.Columns[0] == "A" && t3.Rows[0][1] == "B1", "⑪ 탭 표 + 첫 줄 이름 아님: 열 A·B");
-        Check(MacroTable.Read(Path.Combine(tmp, "없는파일.csv"), "", true, out err) == null && !string.IsNullOrEmpty(err), "⑪ 없는 파일은 이유와 함께 거절");
-        string empty = Path.Combine(tmp, "t4.csv"); File.WriteAllText(empty, "");
-        MacroTable t4 = MacroTable.Read(empty, "", true, out err);
-        Check(t4 == null || t4.Rows.Count == 0, "⑪ 빈 파일은 줄 0개로 거절/처리");
-        // 원본 읽기 전용: 읽은 뒤 파일 시각·내용이 그대로
-        DateTime stamp = File.GetLastWriteTimeUtc(csv); byte[] bytes = File.ReadAllBytes(csv);
-        MacroTable.Read(csv, "", true, out err);
-        Check(File.GetLastWriteTimeUtc(csv) == stamp && File.ReadAllBytes(csv).SequenceEqual(bytes), "⑪ 원본 파일은 읽기만 해요(시각·내용 그대로)");
-        // 잠긴 파일(다른 프로그램이 열어 둔 엑셀)도 읽혀야
-        using (var lockFs = new FileStream(csv, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-        {
-            MacroTable locked = MacroTable.Read(csv, "", true, out err);
-            Check(locked != null && locked.Rows.Count == 3, "⑪ 다른 프로그램이 연 파일도 읽어요");
-        }
-        // 이어하기 기록
-        MacroListProgress.Save(3, 5); Check(MacroListProgress.Next(3) == 5 && MacroListProgress.Next(4) == 1, "⑪ 다음 시작 줄 기록(자리별)");
-        MacroListProgress.Save(3, 1); Check(MacroListProgress.Next(3) == 1, "⑪ '처음부터' = 기록 지우기");
-    }
-
-    static string Cell(string r, string text) { return "<c r=\"" + r + "\" t=\"inlineStr\"><is><t>" + text + "</t></is></c>"; }
-
-    static void Xlsx()
-    {
-        string path = Path.Combine(tmp, "명단.xlsx");
-        using (var fs = new FileStream(path, FileMode.Create))
-        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
-        {
-            Action<string, string> add = delegate(string name, string body)
-            {
-                var e = zip.CreateEntry(name);
-                using (var w = new StreamWriter(e.Open(), new UTF8Encoding(false))) w.Write(body);
-            };
-            add("[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>");
-            add("xl/workbook.xml", "<?xml version=\"1.0\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"명단\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"두번째\" sheetId=\"2\" r:id=\"rId2\"/></sheets></workbook>");
-            add("xl/_rels/workbook.xml.rels", "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"x/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"x/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>");
-            add("xl/sharedStrings.xml", "<?xml version=\"1.0\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"5\" uniqueCount=\"5\"><si><t>이름</t></si><si><t>입사일</t></si><si><t>금액</t></si><si><t>김철수</t></si><si><r><t>이</t></r><r><t>영희</t></r></si></sst>");
-            add("xl/styles.xml", "<?xml version=\"1.0\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/></cellXfs></styleSheet>");
-            add("xl/worksheets/sheet1.xml", "<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
-                + "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c></row>"
-                + "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>3</v></c><c r=\"B2\" s=\"1\"><v>45000</v></c><c r=\"C2\"><f>1000*3</f><v>3000</v></c></row>"
-                + "<row r=\"4\"><c r=\"A4\" t=\"s\"><v>4</v></c><c r=\"C4\" t=\"e\"><v>#N/A</v></c></row>"
-                + "</sheetData></worksheet>");
-            add("xl/worksheets/sheet2.xml", "<?xml version=\"1.0\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\">" + Cell("A1", "열") + "</row><row r=\"2\">" + Cell("A2", "둘째값") + "</row></sheetData></worksheet>");
-        }
-        string err;
-        var names = XlsxReader.SheetNames(path);
-        Check(names.Count == 2 && names[0] == "명단" && names[1] == "두번째", "⑪ 엑셀 시트 이름 읽기");
-        MacroTable t = MacroTable.Read(path, "명단", true, out err);
-        Check(t != null && t.Columns.SequenceEqual(new[] { "이름", "입사일", "금액" }), "⑪ 엑셀 첫 시트 열 이름 (" + err + ")");
-        Check(t != null && t.Rows.Count == 3, "⑪ 엑셀 줄 수: 빈 줄 포함 3 (행 1건 건너뜀) — 실제 " + (t == null ? -1 : t.Rows.Count));
-        if (t != null && t.Rows.Count >= 3)
-        {
-            Check(t.Rows[0][0] == "김철수" && t.Rows[0][2] == "3000", "⑪ 공유 문자열·수식 저장값(1000*3=3000)");
-            Check(t.Rows[0][1] == "2023-03-15" || t.Rows[0][1].StartsWith("2023-03-15"), "⑪ 날짜 칸(45000)은 날짜 글자로: " + t.Rows[0][1]);
-            Check(t.IsEmptyRow(1), "⑪ 비어 있는 3번째 행은 빈 줄");
-            Check(t.Rows[2][0] == "이영희", "⑪ 서식 조각이 나뉜 글(이+영희) 이어 붙임");
-            Check(t.BadValue(2, new List<int> { 2 }) != null, "⑪ 오류 값(#N/A) 칸은 쓸 수 없는 값으로 알려줘요");
-        }
-        MacroTable t2 = MacroTable.Read(path, "두번째", true, out err);
-        Check(t2 != null && t2.Rows.Count == 1 && t2.Rows[0][0] == "둘째값", "⑪ 다른 시트 고르기(inlineStr)");
-        Check(MacroTable.Read(path, "없는시트", true, out err) == null, "⑪ 없는 시트는 거절");
-        // 엑셀이 연 채로도 읽기
-        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            Check(MacroTable.Read(path, "명단", true, out err) != null, "⑪ 엑셀 파일이 열려 있어도 읽어요");
-        // 망가진 파일
-        string bad = Path.Combine(tmp, "깨짐.xlsx"); File.WriteAllText(bad, "이건 zip이 아니에요");
-        Check(MacroTable.Read(bad, "", true, out err) == null && !string.IsNullOrEmpty(err), "⑪ 망가진 xlsx는 이유와 함께 거절(" + err + ")");
     }
 
     // ───── ③ 그림 찾기(가짜 화면) ─────
@@ -468,44 +393,6 @@ internal static class IdeasTests
             RunAndWait(engine, m, form, "횟수시험");
             Check(Typed() == "AAA-", "② 동작 횟수 3: 입력창에 'AAA-' → 실제 '" + Typed() + "'");
 
-            // 2) 목록(CSV) : 이름 3줄 중 가운데 빈 줄 건너뛰기
-            string csv = Path.Combine(tmp, "run1.csv");
-            File.WriteAllText(csv, "이름,과\r\n가나,1\r\n,\r\n다라,2\r\n", new UTF8Encoding(true));
-            var m2 = new Macro { Name = "목록시험", Speed = "0", ListFile = csv, ListHeader = true, ListEmpty = 0, Slot = 4 };
-            m2.Steps.Add(new MacroStep { Text = "[{이름}/{과}/{번호}]" });
-            MacroListProgress.Save(4, 1);
-            Reset();
-            RunAndWait(engine, m2, form, "목록시험");
-            Check(Typed() == "[가나/1/1][다라/2/3]", "⑪ 목록 3줄(빈 줄 1개 건너뜀): " + Typed());
-            Check(MacroListProgress.Next(4) == 1, "⑪ 끝까지 다 돌면 다음엔 처음부터(기록 지움)");
-
-            // 3) 멈추기 정책 + 이어하기
-            var m3 = new Macro { Name = "멈춤시험", Speed = "0", ListFile = csv, ListHeader = true, ListEmpty = 1, Slot = 5 };
-            m3.Steps.Add(new MacroStep { Text = "<{이름}>" });
-            MacroListProgress.Save(5, 1);
-            Reset();
-            RunAndWait(engine, m3, form, "멈춤시험");
-            Check(Typed() == "<가나>" && MacroListProgress.Next(5) == 2, "⑪ 빈 줄에서 멈추기: 첫 줄만 입력 · 다음 시작 줄 기록=" + MacroListProgress.Next(5) + " (" + Typed() + ")");
-            // 사용자가 파일의 빈 줄을 채웠다고 하고 이어하기
-            File.WriteAllText(csv, "이름,과\r\n가나,1\r\n마바,9\r\n다라,2\r\n", new UTF8Encoding(true));
-            Reset();
-            RunAndWait(engine, m3, form, "멈춤시험");
-            Check(Typed() == "<마바><다라>", "⑪ 이어하기: 2번째 줄부터 계속 → " + Typed());
-
-            // 4) 목록에 없는 열 이름이면 시작 안 함
-            var m4 = new Macro { Name = "열없음", Speed = "0", ListFile = csv, ListHeader = true, Slot = 6 };
-            m4.Steps.Add(new MacroStep { Text = "{없는열}" });
-            Reset();
-            engine.Play(m4, "열없음", form);
-            Pump(400);
-            Check(!engine.Playing && Typed() == "", "⑪ 없는 열 이름({없는열})이면 아무것도 입력하지 않고 시작 안 함");
-
-            // 5) 파일이 사라지면 시작 안 함
-            var m5 = new Macro { Name = "파일없음", Speed = "0", ListFile = Path.Combine(tmp, "없어졌어요.csv"), Slot = 7 };
-            m5.Steps.Add(new MacroStep { Text = "x" });
-            engine.Play(m5, "파일없음", form); Pump(400);
-            Check(!engine.Playing && Typed() == "", "⑪ 목록 파일이 없으면 시작 안 함");
-
             // 6) 빠르기: 대기 600ms × 2번(첫 대기+둘째 대기). 보통 vs 아주 빠르게 vs 느리게
             Func<string, long> Timed = delegate(string speed)
             {
@@ -602,7 +489,7 @@ internal static class IdeasTests
             qw.Value = 750; Btn(f, "시간 적용").PerformClick(); Pump(100);
             Check(f.Steps[1].Wait == 750, "② 시간 750ms 적용");
             Check(undo.Enabled, "② 바꾸고 나면 '되돌리기'가 켜져요");
-            list.Items[1].Selected = true; Btn(f, "위로").PerformClick(); Pump(100);
+            list.Items[1].Selected = true; Btn(f, "↑").PerformClick(); Pump(100);
             Check(f.Steps[0].Text == "둘" && f.Steps[1].Text == "하나", "② 위로: 둘이 맨 앞으로");
             Btn(f, "복제").PerformClick(); Pump(100);
             Check(f.Steps.Count == 4 && f.Steps[1].Text == "둘" && f.Steps[1].Repeat == 4, "② 복제: 4개가 되고 복사본도 횟수 4");
@@ -619,7 +506,12 @@ internal static class IdeasTests
             Check(!Btn(f, "되돌리기").Enabled, "② 다 되돌리면 단추가 다시 꺼져요");
             // 마우스 누름/뗌에는 횟수 적용 안 됨
             f.Steps.Add(MacroStep.Load("0\tM\t5\t5\tldown\t0"));
+            // 12/8: 바꾼 채 닫으면 "저장할까요?"가 떠요 → 시험에선 '저장 안 함'으로 답
+            var ask = SaveAsk.Answer; int asked = 0;
+            SaveAsk.Answer = delegate { asked++; return DialogResult.No; };
             f.Close();
+            SaveAsk.Answer = ask;
+            Check(asked == 1, "② 바꾼 채 닫으면 저장할까요를 한 번 물어요");
         }
 
         // 그림 단계 창
@@ -642,16 +534,6 @@ internal static class IdeasTests
                 if (c is ComboBox || c is NumericUpDown || c is Button) { total++; if (!string.IsNullOrEmpty(tt.GetToolTip(c))) tipped++; else Note("설명 없음: " + c.GetType().Name + " '" + c.Text + "' " + c.AccessibleName); }
             Check(tt != null && tipped >= total - 2 && tipped >= 6, "③ 그림 단계 창의 칸·단추에 쉬운 설명(마우스 올리면): " + tipped + "/" + total);
             f.Dispose();
-        }
-
-        // 목록 연결 창
-        using (var f = new MacroListForm(new Macro { Name = "목록창", Slot = 3 }, 3))
-        {
-            f.StartPosition = FormStartPosition.Manual; f.Location = new Point(60, 60);
-            f.Show(); Pump(300);
-            Check(f.File == "" && f.Header && (f.OnEmpty == 0 || f.OnEmpty == 1), "⑪ 목록 연결 창이 열리고 처음 값은 비어 있어요 (첫 줄=이름 켜짐)");
-            Check(All<Button>(f).Any(b => b.Text.Contains("파일 고르기")) && All<Button>(f).Any(b => b.Text.Contains("붙여넣기")) && All<Button>(f).Any(b => b.Text == "연결"), "⑪ 파일 고르기·붙여넣기·연결 단추");
-            f.Close();
         }
 
         // 처음 안내: 6번째 쪽 = 추천 설정
@@ -701,87 +583,6 @@ internal static class IdeasTests
         var rt = MacroSchedule.Parse(plan.Serialize());
         Check(rt != null && !rt.Enabled && rt.Slot == 2 && rt.Days == 127, "⑤ 꺼짐 상태 저장·읽기");
         Check(MacroSchedule.StatusLine(new MacroSchedule { Slot = 0, Days = 0, Next = now.AddMinutes(5), Enabled = true }, now).StartsWith("다음 알림 09:05"), "⑤ 기존 상태줄(StatusLine) 글은 그대로");
-    }
-
-    // ───── 고침1: 목록 끝 · 누르고 있는 동안/토글/계속/한 단계씩 모드에서도 예외 없이 끝나요 ─────
-    static void ListEnd()
-    {
-        using (var form = new Form { Width = 500, Height = 300, StartPosition = FormStartPosition.Manual, Location = new Point(10, 10), ShowInTaskbar = false })
-        {
-            var box = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true };
-            form.Controls.Add(box);
-            form.Show(); form.Activate(); box.Focus();
-            Pump(300);
-            Sender.TextTest = delegate(char c) { lock (sink) sink.Append(c); };
-            var engine = new MacroEngine();
-            Store.Set("매크로최소간격", "0");
-            string errLog = Path.Combine(tmp, "error.log");
-            string full = Path.Combine(tmp, "end_full.csv"), blank = Path.Combine(tmp, "end_blank.csv");
-            File.WriteAllText(full, "이름\r\n가\r\n나\r\n다\r\n", new UTF8Encoding(true));
-            File.WriteAllText(blank, "이름\r\n가\r\n\r\n다\r\n", new UTF8Encoding(true));
-            string[] names = { "누르는동안", "토글", "계속(0)", "횟수10" };
-            int slot = 20;
-            foreach (string csv in new[] { full, blank })
-            {
-                bool hasBlank = csv == blank;
-                string want = hasBlank ? "[가][다]" : "[가][나][다]";
-                for (int k = 0; k < 4; k++)
-                {
-                    var m = new Macro { Name = names[k], Speed = "0", ListFile = csv, ListHeader = true, ListEmpty = 0, Slot = slot++ };
-                    m.Steps.Add(new MacroStep { Text = "[{이름}]" });
-                    var press = new MacroTriggers.Press();
-                    if (k == 0) m.Mode = MacroRepeatMode.WhileHeld;
-                    else if (k == 1) m.Mode = MacroRepeatMode.Toggle;
-                    else { m.Mode = MacroRepeatMode.Count; m.Repeat = k == 2 ? 0 : 10; }
-                    long errBefore = File.Exists(errLog) ? new FileInfo(errLog).Length : 0;
-                    Reset();
-                    engine.Play(m, names[k], form, k == 0 ? press : null);
-                    var sw = Stopwatch.StartNew();
-                    Pump(150);
-                    while (engine.Playing && sw.ElapsedMilliseconds < 5000) Pump(20);
-                    bool endedByItself = !engine.Playing;
-                    if (!endedByItself) { press.Released = true; engine.Stop(); Pump(500); }
-                    Pump(250);
-                    string err = File.Exists(errLog) ? File.ReadAllText(errLog) : "";
-                    err = err.Length >= errBefore ? err.Substring((int)errBefore) : err;
-                    bool noCrash = err.IndexOf("실패", StringComparison.Ordinal) < 0 && err.IndexOf("Exception", StringComparison.Ordinal) < 0;
-                    Check(endedByItself && Typed() == want && noCrash, "고침1 목록 " + (hasBlank ? "(빈 줄 섞임) " : "(3줄) ") + names[k] + ": 스스로 끝남=" + endedByItself + " · 입력 '" + Typed() + "' · 예외 없음=" + noCrash);
-                }
-                // 한 단계씩 모드: 한 줄만 처리하고 끝(남은 줄 수를 넘지 않음)
-                Store.SetBool("매크로단계실행", true);
-                var ms = new Macro { Name = "단계", Speed = "0", ListFile = csv, ListHeader = true, ListEmpty = 0, Slot = slot++ };
-                ms.Steps.Add(new MacroStep { Text = "[{이름}]" });
-                long errB = File.Exists(errLog) ? new FileInfo(errLog).Length : 0;
-                Reset();
-                engine.Play(ms, "단계", form);
-                var sw2 = Stopwatch.StartNew();
-                while (engine.Playing && sw2.ElapsedMilliseconds < 5000) { engine.NextStep(); Pump(30); }
-                bool ended = !engine.Playing;
-                if (!ended) { engine.Stop(); Pump(500); }
-                Store.SetBool("매크로단계실행", false);
-                Pump(250);
-                string e2 = File.Exists(errLog) ? File.ReadAllText(errLog) : "";
-                e2 = e2.Length >= errB ? e2.Substring((int)errB) : e2;
-                Check(ended && Typed() == "[가]" && e2.IndexOf("실패", StringComparison.Ordinal) < 0, "고침1 목록 한 단계씩: 끝남=" + ended + " · 입력 '" + Typed() + "'");
-            }
-            // 줄이 0개인 목록(제목 줄만)도 무한 반복 모드에서 바로 끝남
-            string none = Path.Combine(tmp, "end_none.csv");
-            File.WriteAllText(none, "이름\r\n", new UTF8Encoding(true));
-            var mz = new Macro { Name = "빈목록", Speed = "0", Mode = MacroRepeatMode.WhileHeld, ListFile = none, ListHeader = true, Slot = slot++ };
-            mz.Steps.Add(new MacroStep { Text = "x" });
-            var pz = new MacroTriggers.Press();
-            Reset();
-            engine.Play(mz, "빈목록", form, pz);
-            var sw3 = Stopwatch.StartNew(); Pump(150);
-            while (engine.Playing && sw3.ElapsedMilliseconds < 5000) Pump(20);
-            bool z = !engine.Playing; if (!z) { pz.Released = true; engine.Stop(); Pump(500); }
-            Check(z, "고침1 줄이 0개인 목록 + 누르는 동안: 스스로 끝남=" + z + " · 입력 '" + Typed() + "'");
-            // MacroTable 세 함수 범위 검사
-            string er;
-            MacroTable t = MacroTable.Read(full, "", true, out er);
-            Check(t.IsEmptyRow(99) && t.IsEmptyRow(-1) && t.BadValue(99, new List<int> { 0 }) == null && t.Apply("{이름}", 99, 100) == "{이름}" && t.Apply("{이름}", -1, 0) == "{이름}", "고침1 MacroTable 범위 밖(99·-1)은 예외 없이 빈 줄·문제없음·원문 그대로");
-            Sender.TextTest = null;
-        }
     }
 
     // ───── 12/7 C안 움직임: 시계 1개 · 움직일 때만 ─────
@@ -873,6 +674,77 @@ internal static class IdeasTests
     }
 
     static StringBuilder sink = new StringBuilder();
+    // ───── 12/13 누름+뗌 → 단순 클릭 (진짜 입력 없음: 보내는 신호만 받아 비교) ─────
+    static MacroStep Down(string act, int x, int y, int wait) { return new MacroStep { Act = act, X = x, Y = y, Wait = wait }; }
+    static List<string> Signals(Action run)
+    {
+        var got = new List<string>();
+        Sender.MouseTest = delegate(uint f, int x, int y) { lock (got) got.Add(f + ":" + x + "," + y); };
+        try { run(); } finally { Sender.MouseTest = null; }
+        return got;
+    }
+    // 누름·뗌 신호(버튼 비트)와 그 순간의 자리만 뽑아요. 뗌은 Click 처럼 자리를 안 실어도 마우스가 그 자리에 있어요
+    static string Buttons(List<string> signals)
+    {
+        var parts = new List<string>(); string at = "";
+        foreach (string s in signals)
+        {
+            string[] p = s.Split(':');
+            uint f = uint.Parse(p[0]);
+            if ((f & 1) != 0) at = p[1];
+            parts.Add((f & 0x7E) + "@" + at);
+        }
+        return string.Join(" ", parts.ToArray());
+    }
+
+    static void Clicks()
+    {
+        var steps = new List<MacroStep> {
+            Down("ldown", 100, 200, 500), Down("lup", 101, 201, 90),        // 클릭
+            Down("rdown", 300, 310, 70), Down("rup", 300, 310, 80),         // 오른쪽 클릭
+            Down("mdown", 40, 50, 60), Down("mup", 40, 50, 80),             // 가운데 클릭
+            Down("ldown", 10, 10, 100), Down("lup", 200, 10, 120),          // 끌기
+            Down("ldown", 10, 10, 100), Down("lup", 10, 10, 400),           // 길게 누르기
+            Down("ldown", 10, 10, 100), Down("rup", 10, 10, 50),            // 버튼이 다름
+            new MacroStep { Text = "글" } };
+        List<int> pairs = ClickMerge.Find(steps);
+        Check(string.Join(",", pairs.Select(i => i.ToString()).ToArray()) == "0,2,4", "클릭: 같은 자리·짧은 쌍만(끌기·길게·다른 버튼 제외) → " + string.Join(",", pairs.Select(i => i.ToString()).ToArray()));
+        var made = new List<int>();
+        List<MacroStep> r = ClickMerge.Apply(steps, pairs, made);
+        Check(r.Count == steps.Count - 3 && r[0].Act == "lclick" && r[1].Act == "rclick" && r[2].Act == "mclick" && made.SequenceEqual(new[] { 0, 1, 2 }), "클릭: 세 쌍이 왼쪽·오른쪽·가운데 클릭으로");
+        Check(r[0].X == 100 && r[0].Y == 200 && r[1].X == 300 && r[1].Y == 310 && r[2].X == 40 && !r[0].AtCursor, "클릭: 좌표는 누른 자리 그대로");
+        Check(r[0].Wait == 500 && r[1].Wait == 160 && r[2].Wait == 140 && r[3].Wait == 180 && steps.Sum(s => s.Wait) == r.Sum(s => s.Wait), "클릭: 누르고 있던 시간은 다음 동작 앞으로(전체 박자 같음)");
+        Check(steps[0].Act == "ldown" && steps.Count == 13 && steps[2].Wait == 70, "클릭: 원본 목록은 안 바뀜");
+        Check(ClickMerge.Find(steps, new[] { 1 }).SequenceEqual(new[] { 0 }) && ClickMerge.Find(steps, new[] { 3, 4 }).SequenceEqual(new[] { 2, 4 }) && ClickMerge.Find(steps, new[] { 6, 12 }).Count == 0, "클릭: 고른 줄(누름이든 뗌이든)이 든 쌍만");
+        Check(ClickMerge.Find(r).Count == 0, "클릭: 한 번 바꾼 뒤엔 더 바꿀 것 없음");
+        MacroStep back = MacroStep.Load(r[1].Save());
+        Check(back != null && back.Act == "rclick" && back.X == 300 && back.Y == 310 && back.IsClick, "클릭: 저장·다시 읽기");
+
+        for (int k = 0; k < 3; k++)
+        {
+            string act = steps[k * 2].Act;
+            List<string> before = Signals(delegate { Sender.Mouse(steps[k * 2]); Sender.Mouse(steps[k * 2 + 1].X == steps[k * 2].X ? steps[k * 2 + 1] : Down(act.Substring(0, 1) + "up", steps[k * 2].X, steps[k * 2].Y, 0)); });
+            List<string> after = Signals(delegate { Sender.Click(r[k]); });
+            Check(after.Count == 2 && Buttons(before) == Buttons(after), "클릭: 보내는 버튼·자리가 누름+뗌과 같음(" + act + ") " + Buttons(before) + " / " + Buttons(after));
+        }
+
+        // 실제 실행 엔진으로도: 바꾸기 전·후 매크로가 같은 신호를 보냄
+        using (var form = new Form { Width = 300, Height = 200, StartPosition = FormStartPosition.Manual, Location = new Point(10, 10), ShowInTaskbar = false })
+        {
+            form.Show(); Pump(200);
+            var engine = new MacroEngine();
+            Store.Set("매크로최소간격", "0");
+            var a = new Macro { Name = "누름뗌", Speed = "0" };
+            a.Steps.AddRange(steps.Take(6).Select(s => s.Copy()));
+            a.Steps[1].X = 100; a.Steps[1].Y = 200;
+            var b = new Macro { Name = "클릭", Speed = "0" };
+            b.Steps.AddRange(ClickMerge.Apply(a.Steps, ClickMerge.Find(a.Steps)));
+            string sa = Buttons(Signals(delegate { RunAndWait(engine, a, form, "누름뗌"); }));
+            string sb = Buttons(Signals(delegate { RunAndWait(engine, b, form, "클릭"); }));
+            Check(b.Steps.Count == 3 && sa.Length > 0 && sa == sb, "클릭: 실행 결과 신호가 같음 " + sa + " / " + sb);
+        }
+    }
+
     static void Reset() { lock (sink) sink.Length = 0; }
     static string Typed() { lock (sink) return sink.ToString(); }
 

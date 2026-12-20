@@ -238,12 +238,14 @@ namespace CheokCheok
         readonly ComboBox slot, frequency;
         readonly CheckBox[] days;
         readonly DateTimePicker date, time;
+        readonly SchedClock clock;
         readonly Label status;
         bool showingError;
 
         internal MacroScheduleForm(MacroSchedule saved, MacroBook book, Func<string> describe, Func<MacroSchedule, bool> save, Func<bool> remove)
-            : base("매크로 예약", 420)
+            : base("매크로 예약", 370, "정한 시각에 오른쪽 아래에 알림만 떠요. [▶ 지금 시작]을 눌러야 매크로가 돌아요(누르지 않으면 실행 안 함). 알림은 30분 동안 떠 있고, 척척이 꺼져 있었거나 30분 넘게 늦으면 놓친 것으로 적어요.", "예약 설정")
         {
+            ClientSize = new Size(620, ClientSize.Height);
             var now = DateTime.Now;
             var first = saved == null || saved.Next <= now ? now.AddMinutes(5) : saved.Next;
             slot = Choice(book.Items.Select((m, i) => (object)("M" + Slots.Nums[i] + "  " +
@@ -264,33 +266,44 @@ namespace CheokCheok
             date.Enabled = frequency.SelectedIndex == 0;
             weekdays.Enabled = frequency.SelectedIndex == 2;
 
-            AddField("사용 방법", new Label { AutoSize = false, Height = 78,
-                Text = "정한 시각에 오른쪽 아래에 알림만 떠요. [▶ 지금 시작]을 눌러야 매크로가 돌아요(누르지 않으면 실행 안 함). 알림은 30분 동안 떠 있고, 척척이 꺼져 있었거나 30분 넘게 늦으면 놓친 것으로 적어요." }, 82);
             AddField("매크로", slot);
             AddField("반복", frequency);
             AddField("날짜", date);
             AddField("요일", weekdays, 33);
-            AddField("알림 시각", time);
+            // 8차 · 예약 시계: 시각을 바꾸면 작은 시계 바늘이 고른 시각으로 돌아가요(끄면 바로 가리킴)
+            clock = new SchedClock { Location = new Point(150, 0) };
+            clock.SetTime(time.Value.Hour, time.Value.Minute, false);
+            time.Location = new Point(0, 4); time.Width = 140; time.AccessibleName = "알림 시각";
+            time.ValueChanged += delegate { clock.SetTime(time.Value.Hour, time.Value.Minute, true); };
+            var clockTip = new ToolTip { AutoPopDelay = 20000 };
+            clockTip.SetToolTip(clock, "언제: 알림 시각을 고를 때. 어떻게: 시각 칸의 시·분을 바꾸면 작은 시계의 짧은 바늘(시)과 긴 바늘(분)이 그 시각으로 돌아가요.");
+            Disposed += delegate { clockTip.Dispose(); };
+            var timeRow = new Panel { Height = 38 };
+            timeRow.Controls.Add(time); timeRow.Controls.Add(clock);
+            AddField("알림 시각", timeRow);
             status = result;
             status.Text = describe();
 
-            AddAction("켜고 저장", 102, delegate
+            Func<bool> keep = delegate
             {
                 var m = book.Items[slot.SelectedIndex];
-                if (m.Steps.Count == 0) { Error("먼저 녹화한 매크로를 골라 주세요."); return; }
+                if (m.Steps.Count == 0) { Error("먼저 녹화한 매크로를 골라 주세요."); return false; }
                 int mask = frequency.SelectedIndex == 1 ? 127 : 0;
                 if (frequency.SelectedIndex == 2)
                 {
                     for (int i = 0; i < days.Length; i++) if (days[i].Checked) mask |= 1 << i;
-                    if (mask == 0) { Error("알림 받을 요일을 하나 이상 골라 주세요."); return; }
+                    if (mask == 0) { Error("알림 받을 요일을 하나 이상 골라 주세요."); return false; }
                 }
                 DateTime current = DateTime.Now;
                 var plan = new MacroSchedule { Slot = slot.SelectedIndex, Days = mask,
                     Next = date.Value.Date.AddMinutes(time.Value.Hour * 60 + time.Value.Minute) };
                 if (mask != 0) plan.Next = plan.NextAfter(current);
-                if (plan.Next <= current) { Error("지금보다 나중 시각을 골라 주세요."); return; }
-                if (save(plan)) Close(); else Error(describe());
-            }, true);
+                if (plan.Next <= current) { Error("지금보다 나중 시각을 골라 주세요."); return false; }
+                if (save(plan)) return true;
+                Error(describe());
+                return false;
+            };
+            AddAction("켜고 저장", 102, delegate { if (keep()) { DialogResult = DialogResult.OK; Close(); } }, true);
             if (saved != null && !saved.Enabled)
                 AddAction("예약 켜기", 100, delegate
                 {
@@ -299,16 +312,18 @@ namespace CheokCheok
                     on.Enabled = true;
                     if (on.Days != 0) on.Next = on.NextAfter(DateTime.Now);
                     if (on.Next <= DateTime.Now) { Error("한 번만 하는 예약은 시각이 지나 다시 켤 수 없어요. 새 시각을 정하고 '켜고 저장'을 눌러 주세요."); return; }
-                    if (save(on)) Close(); else Error(describe());
+                    if (save(on)) { DialogResult = DialogResult.OK; Close(); } else Error(describe());
                 }, false);
             if (saved != null && saved.Enabled)
                 AddAction("예약 끄기", 100, delegate
                 {
                     var off = saved.Copy();
                     off.Enabled = false;
-                    if (save(off)) Close(); else Error(describe());
+                    if (save(off)) { DialogResult = DialogResult.OK; Close(); } else Error(describe());
                 }, false);
-            if (saved != null) AddAction("지우기", 72, delegate { if (remove()) Close(); else Error(describe()); }, false);
+            if (saved != null) AddAction("지우기", 72, delegate { if (remove()) { DialogResult = DialogResult.OK; Close(); } else Error(describe()); }, false);
+            string opened = SaveAsk.Snapshot(rows);
+            SaveOrCancel(delegate { return SaveAsk.Snapshot(rows) != opened; }, keep);
         }
 
         internal void RefreshStatus(string text)

@@ -12,9 +12,12 @@ function Files { @(Get-ChildItem (Join-Path $tmp '캡처') -File -ErrorAction Si
 $rect = New-Object Drawing.Rectangle 0, 0, 800, 500
 
 Take 'SaveCopy' $rect
+Check '저장+복사(1번): 편집 창 안 뜸(기본)' ((Editors).Count -eq 0 -and $script:copies.Count -eq 1 -and (Files).Count -eq 1)
+Remove-Item (Files).FullName; $script:copies = @(); Start-Sleep -Milliseconds 1100
+Take 'Edit' $rect
 $e = Editors
-Check '저장+복사: 원본 복사·저장은 그대로' ($script:copies.Count -eq 1 -and (Files).Count -eq 1 -and $script:copies[0].Width -eq 800)
-Check '저장+복사: 편집 창이 뜸(기본 켬)' ($e.Count -eq 1)
+Check '편집(7번): 원본 복사·저장' ($script:copies.Count -eq 1 -and (Files).Count -eq 1 -and $script:copies[0].Width -eq 800)
+Check '편집(7번): 편집 창이 뜸' ($e.Count -eq 1)
 $ed = $e[0]; $null = SInv 'Soft' 'Skin' @($ed); Pump 300
 $original = (Files)[0].FullName; $hash = (Get-FileHash $original).Hash
 
@@ -53,8 +56,9 @@ $ed.Close(); Pump 300
 Check '닫힘' ((Editors).Count -eq 0)
 
 $n = (Files).Count
+SInv 'Store' 'SetBool' @('캡처뒤편집', $true) | Out-Null
 Take 'ClipOnly' $rect
-Check '클립보드에만: 편집 창 뜸 · 파일은 안 남김' ((Editors).Count -eq 1 -and (Files).Count -eq $n)
+Check '항상 열기를 켜면 클립보드에만도 편집 창 · 파일은 안 남김' ((Editors).Count -eq 1 -and (Files).Count -eq $n)
 (Editors)[0].Close(); Pump 200
 Take 'Pin' $rect
 Check '화면에 고정: 편집 창 안 뜸' ((Editors).Count -eq 0)
@@ -68,6 +72,13 @@ $busy = GetS 'CaptureEditForm' 'MacroBusy'
 SS 'CaptureEditForm' 'MacroBusy' ([Func[bool]]{ $true })
 Take 'ClipOnly' $rect
 Check '매크로 녹화·실행 중에는 편집 창 안 뜸' ((Editors).Count -eq 0)
+Take 'Edit' $rect
+Check '매크로 중에는 7번도 편집 창 안 뜸' ((Editors).Count -eq 0)
+$bar = New-I 'CaptureForm' @([enum]::Parse($mode, 'SaveCopy'), (Source)); $bar.Show(); Pump 200
+$null = Inv $bar 'OnKeyDown' @((New-Object Windows.Forms.KeyEventArgs ([Windows.Forms.Keys]::D7))); Pump 150
+Check '숫자 7 → 편집 방식' ((F $bar 'mode').ToString() -eq 'Edit')
+Shot $bar 'new_capture_bar'
+$bar.Close(); $bar.Dispose()
 Check '척척이 매크로 상태를 연결해 둠' ($busy -ne $null)
 SS 'CaptureEditForm' 'MacroBusy' $busy
 
@@ -95,6 +106,17 @@ $c = New-I 'CaptureForm' @([enum]::Parse($mode, 'SaveCopy'), (New-Object Drawing
 $c.Show(); Pump 300
 $bmp = New-Object Drawing.Bitmap 1280, 720; $c.DrawToBitmap($bmp, (New-Object Drawing.Rectangle 0,0,1280,720)); $bmp.Save((Join-Path $Out 'new_capture_bar.png')); $bmp.Dispose()
 Check "찍는 화면에 '3초 뒤 찍기' 단추" (-not (F $c 'delayButton').IsEmpty)
+Check "찍는 화면에 '모자이크' 단추" (-not (F $c 'mosaicButton').IsEmpty)
+SF $c 'mouse' (New-Object Drawing.Point (F $c 'delayButton').X, (F $c 'delayButton').Y)
+$c.Invalidate(); Pump 200; Shot $c 'new_capture_tools'
+SInv 'Store' 'SetBool' @('캡처.모자이크단추', $false) | Out-Null
+SInv 'Store' 'SetBool' @('캡처.지연단추', $false) | Out-Null
+$c.Invalidate(); Pump 200
+$null = Inv $c 'OnKeyDown' @((New-Object Windows.Forms.KeyEventArgs ([Windows.Forms.Keys]::M)))
+Check '설정에서 끄면 두 단추가 사라지고 M 키도 안 먹음' ((F $c 'delayButton').IsEmpty -and (F $c 'mosaicButton').IsEmpty -and -not (F $c 'mosaicMode'))
+SInv 'Store' 'SetBool' @('캡처.모자이크단추', $true) | Out-Null
+SInv 'Store' 'SetBool' @('캡처.지연단추', $true) | Out-Null
+$c.Invalidate(); Pump 200
 $null = Inv $c 'OnKeyDown' @((New-Object Windows.Forms.KeyEventArgs ([Windows.Forms.Keys]::T)))
 $d = (T 'DelayShot').GetProperty('Current', $any).GetValue($null, $null)
 Check 'T 를 누르면 화면을 닫고 세기' ($c.IsDisposed -and $d -ne $null)

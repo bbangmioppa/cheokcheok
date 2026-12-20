@@ -58,7 +58,10 @@ $script:fails = 0
 function Check($name, $ok, $extra) { if ($ok) { "  OK   $name $extra" } else { $script:fails++; "  실패 $name $extra" } }
 $tmp = Join-Path $env:TEMP ('cheok_cand_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $tmp | Out-Null
-$base = @('윈도우키안내=0','기록자동정리=0','첫안내본=1','트레이안내함=1') + @($ExtraSettings)
+$base = @('윈도우키안내=0','기록자동정리=0','첫안내본=1','트레이안내함=1')
+# 12/19 대시보드 개편: 예전 시험은 예전 화면·예전 색(밝게·청록)으로 그대로 돌리고, 새 시험만 $NewDefaults 로 새 기본값(대시보드·어둡게·에메랄드)을 써요.
+if (-not $NewDefaults) { $base += @('화면.대시보드=0','화면.모드=밝게','화면.색=청록') }
+$base += @($ExtraSettings)
 [IO.File]::WriteAllLines((Join-Path $tmp 'settings.txt'), [string[]]($base | Where-Object { $_ }), (New-Object Text.UTF8Encoding($true)))
 SS 'Store' 'Dir' $tmp
 SS 'Store' 'AppDir' $tmp
