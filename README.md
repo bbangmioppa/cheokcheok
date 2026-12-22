@@ -1,98 +1,88 @@
-# 척척 도우미 (CheokCheok Helper) `v1.42.2`
+# 척척 도우미 (CheokCheok Helper)
 
-**엑셀 합계 검산과 긴 화면 캡처를 한 번에** 해결하는 Windows 트레이 업무 도구예요.  
-설치·관리자 권한·외부 SDK·인터넷 연결 없이, 실행 파일 하나로 바로 쓸 수 있어요.
+**자주 쓰는 문구 입력, 화면 캡처, 오프라인 글자 뽑기, 반복 매크로를 마우스 옆 퀵 휠 하나로 해결하는 Windows 트레이 업무 도구**예요.
 
----
-
-## 바로 시작하기 (3단계)
-
-1. **내려받기**: [Releases](https://github.com/bbangmioppa/cheokcheok/releases/latest)에서 `cheokcheok-v1.42.2-win-x64.zip`을 받아요.
-2. **압축 풀기**: 원하는 폴더에 압축을 풀어요.
-3. **실행**: `CheokCheok.exe`를 두 번 눌러 켜면 오른쪽 아래 트레이에 아이콘이 떠요.
-
-> 설정과 저장 자료는 실행 파일 옆 `data_share\` 폴더에만 보관돼요. 지울 때는 설정에서 'Windows 시작 시 자동 실행'을 먼저 끄고, 트레이에서 끝낸 뒤 폴더를 지우면 깔끔하게 사라져요.
+- 현재 버전: **v1.42.9** (2026-12-22)
+- 동작 환경: Windows 10 / 11 (.NET Framework 4.x)
+- 설치 프로그램 없음 · 관리자 권한 없음 · 인터넷 연결 없음 · 한국어 전용 · MIT 라이선스
 
 ---
 
-## 주요 기능
+## 42초 소개 영상 보기
 
-### 엑셀 검산 · 업무 도우미
-- **엑셀 합계 검산**: `.xlsx` 파일의 합계·소계 식과 실제 더한 값을 비교해 틀린 줄을 찾아 줘요.
-- **날짜 · 금액 · 단위 계산**: 날짜 계산, 숫자를 한글 금액으로 바꾸기, 단위 변환.
-- **문서 항목 추출**: 캡처한 계약서·견적서에서 정해 둔 항목을 읽어 이 PC에 모아 둬요.
-- **알리미 · 집중 타이머**: 정한 시각 알림, 홈의 25분 집중 / 5분 쉬기 타이머.
+[![척척 도우미 v1.42.9 소개 영상 보기](docs/screenshots/v1.42.9-intro-thumb.png)](https://github.com/bbangmioppa/cheokcheok/releases/download/v1.42.9/cheokcheok-v1.42.9-intro.mp4)
 
-### 화면 캡처 · 글자 뽑기 · 녹화
-- **긴 화면(스크롤) 캡처 & 영역 캡처**: 긴 웹·문서를 한 장으로 이어 찍고, 도형·화살표·순서 번호를 넣어 바로 복사해요.
-- **글자 뽑기 (`Ctrl+Alt+O`)**: 일반 프로그램 창은 원본 글자를 오타 없이 바로 읽고, 그림·영상 속 글자는 Windows 내장 OCR과 오프라인 한글 보정으로 읽어 복사해요.
-- **압정 고정 · 돋보기 · 사진 합치기**: 캡처를 화면 맨 위에 고정, 단축키를 누르는 동안 2배 돋보기(`Ctrl+Alt+B`), 사진 2~3장 가로·세로 합치기.
-- **화면 녹화**: 선택한 영역을 GIF · MP4 · AVI로 녹화하고 앞뒤 구간을 잘라 저장해요.
-
-### 스마트 클립보드 · 글쓰기
-- **스마트 클립보드 (`Win+V` / `Ctrl+Alt+V`)**: 글·링크·사진을 색으로 구분해 기록하고, 카드에서 [바로 붙여넣기]·[복사]·수정·검색을 바로 해요.
-- **한 줄씩 붙여넣기**: 여러 줄을 복사해 둔 뒤 `Ctrl+Alt+Shift+V`를 누를 때마다 한 줄씩 차례대로 넣어요.
-- **글 정리 · 문장 넣기**: 한영 오타 고치기(`dkssud` ↔ `안녕`), 선택한 산술식 계산, 서식 지우고 붙이기, 자주 쓰는 문장(빈칸 채우기 틀 포함), 빠른 메모.
-
-### 대시보드 · 퀵 휠 · 창·화면 편의
-- **새 대시보드 & `Ctrl+K` 초성 검색**: 어두운 에메랄드 기본 스킨, 6카드 홈, 단축키 모음, 최적화 모드(장식 움직임 일괄 끄기).
-- **원형 퀵 휠 (`Ctrl+Alt+Z`)**: 마우스 둘레에 자주 쓰는 기능을 최대 24개(쪽 넘김)까지 띄워 한 번에 실행해요.
-- **화면 위젯 · 편의 기능**: 미니 알약 바 / 화면 끝 숨김 서랍, 창 배치 저장·복원, 야간 블루라이트 필터, 마우스 흔들면 커서 2배, `Alt+휠` 창 투명도, 화면 꺼짐 방지, 꺼진 프로그램 다시 켜기.
-
-### 매크로 · 조건 자동 누르기 (반복 자동화)
-- **매크로**: 키보드·마우스 동작을 녹화해 단축키로 재생하고, `.xlsx`/CSV 표의 각 줄을 `{열 이름}`으로 채워 반복 실행해요. 예약 시작·자동 종료와 통제 분리 모드(배경 입력 우선)를 지원해요.
-- **조건 자동 누르기**: 지정한 그림이나 글자가 화면에 나타날 때 자동으로 눌러 줘요.
-  - 새 규칙은 처음에 **시험 모드**(누를 자리만 테두리로 표시)로 시작해요.
-  - 결제·로그인·비밀번호·동의·삭제·설치처럼 위험해 보이는 창은 거절하고, 사용자가 마우스·키보드를 쓰는 중에는 기다려요.
-  - 낱말 기반 판정이므로 모든 위험 창을 100% 보장하지는 않아요. 처음 실행할 때는 꼭 지켜보고, `Ctrl+Alt+F10`(기본값)으로 언제든 멈출 수 있어요. 자동화가 허용된 곳에서만 사용하세요.
+> 위 그림을 누르거나 **[소개 영상(MP4) 내려받기 · 보기](https://github.com/bbangmioppa/cheokcheok/releases/download/v1.42.9/cheokcheok-v1.42.9-intro.mp4)**에서 새 퀵 휠·옆 목록·작은 글씨 글자 뽑기 소개 영상을 바로 볼 수 있어요.
 
 ---
 
-## 화면 미리보기
+## 무엇을 할 수 있나요?
 
-> 아래 화면은 모두 가짜 예시 자료로 찍었어요. (v1.42.2에는 새 대시보드·스마트 클립보드·원형 퀵 휠 등이 추가됐어요.)
+- **새 컬러풀 원형 퀵 휠 (`Ctrl+Alt+Z`)과 옆 목록 8종**
+  - 마우스 자리에 8칸 × 3쪽 원형 메뉴가 떠요. 마우스 휠로 쪽을 넘기고, 가운데 버튼으로 기능·문구·매크로를 초성(`ㅋㅊ`)으로 바로 찾아요.
+  - 문구·캡처·클립보드·매크로·금액 한글·날짜(달력/기간)·형광펜·빠른 메모 칸에 마우스를 올리면 옆 목록이 바로 펼쳐져요. 숫자 `1~8`로 고르거나, 꾹 눌러 순서를 바꿀 수 있어요.
+- **화면 캡처와 작은 글씨 글자 뽑기 (`Ctrl+Alt+O`)**
+  - 긴 화면(스크롤) 캡처, 영역 캡처, 사진 2~3장 합치기, GIF·MP4 화면 녹화를 지원해요.
+  - 일반 프로그램 창은 원본 글자를 오타 없이 바로 읽고, 그림 속 작은 글씨는 화면 글꼴(맑은 고딕·굴림·돋움)과 다시 견줘 오타를 줄여 줘요(100% 오프라인).
+- **스마트 클립보드 (`Win+V` / `Ctrl+Alt+V`)와 글쓰기 편의**
+  - 복사한 글·링크·사진을 색으로 나눠 저장하고, 카드에서 [바로 붙여넣기]·[복사]·수정·사진 드래그 PNG 저장을 바로 해요.
+  - 여러 줄 한 줄씩 붙여넣기(`Ctrl+Alt+Shift+V`), 한영 오타 고치기(`dkssud` ↔ `안녕`), 서식 떼고 붙여넣기, 숫자를 한글 금액으로 바꾸기가 들어 있어요.
+- **반복 매크로와 엑셀 합계 검산**
+  - 키보드·마우스 동작을 녹화해 단축키나 예약 시각에 실행하고, 멈춘 매크로는 멈춘 동작부터 이어서 돌려요. `.xlsx`·CSV 표의 각 줄을 `{열이름}`으로 채워 반복할 수도 있어요.
+  - `.xlsx` 파일의 합계·소계 수식이 실제 합과 맞는지 검사해 틀린 줄을 찾아 줘요.
+  - 조건 자동 누르기는 새 규칙이 **시험 모드**로 시작하고 결제·로그인·암호·삭제·설치 창은 거절해요. 급할 땐 `Ctrl+Alt+F10`으로 바로 멈춰요(자동화가 허용된 곳에서만 사용하세요).
+- **8묶음 설정 정리와 이전 설정 자동 이어받기**
+  - 자주 쓰는 설정을 8묶음으로 정리했고, 새 버전을 새 폴더에 풀어 처음 켤 때 예전 설정·문구·매크로·퀵 휠 배치를 그대로 가져올 수 있어요.
 
-![메인 화면](docs/screenshots/home.png)
-
-![캡처 편집](docs/screenshots/capture-editor.png)
-
-![합계 검산 결과](docs/screenshots/sum-check.png)
-
-![조건 자동 누르기](docs/screenshots/auto-click.png)
+![새 컬러풀 원형 퀵 휠](docs/screenshots/quickwheel-v1.42.9.png)
 
 ---
 
-## 직접 빌드하기
+## 내려받기 · 설치 · 실행 방법
 
-Windows에 기본으로 들어 있는 .NET Framework 4 컴파일러(`csc.exe`)만 사용해요. 별도 SDK나 NuGet 패키지가 필요 없어요.
+따로 설치하지 않고 압축만 풀면 바로 쓸 수 있어요.
 
-- **요구 사양**: Windows 10 이상 (.NET Framework 4.x · 글자 뽑기는 Windows 내장 OCR 사용)
+1. **파일 내려받기**
+   - [Releases 페이지](https://github.com/bbangmioppa/cheokcheok/releases/latest)에서 `cheokcheok-v1.42.9-win-x64.zip`을 내려받아요.
+2. **압축 풀기**
+   - 바탕화면이나 문서 폴더 등 내 PC의 새 폴더에 압축을 모두 풀어요.
+   - 폴더 안의 세 파일 **`CheokCheok.exe`**, **`CheokFix.dll`**, **`CheokCheok.exe.config`**는 꼭 같은 폴더에 함께 두세요(`config`만 있고 `dll`이 없으면 켜지지 않아요).
+3. **실행하기**
+   - **`CheokCheok.exe`**를 두 번 누르면 오른쪽 아래 트레이에 아이콘이 떠요.
+   - `Ctrl+Alt+Z`로 퀵 휠을 열거나, `F1`에서 단축키 한 장 카드를 바로 볼 수 있어요.
 
-```bat
-git clone https://github.com/bbangmioppa/cheokcheok.git
-cd cheokcheok
-build.bat
-CheokCheok.exe
-```
+### 처음 켤 때 알아 둘 점
+- **Windows 보안 경고가 뜰 때**: 전자 서명이 없는 개인 프로그램이라 Windows SmartScreen 경고가 뜰 수 있어요. 경고 창에서 **[추가 정보] → [실행]**을 누르면 켜져요.
+- **회사 공유 폴더에서 쓸 때**: 실행 파일은 각자 내 PC에 복사해서 쓰세요. 공유 폴더에 하나만 두고 여럿이 켜면 설정이 서로 덮어써져요.
+- **지우는 방법**: 설정에서 'Windows 시작 시 자동 실행'을 먼저 끄고, 트레이 아이콘을 오른쪽 클릭해 종료한 뒤 압축을 풀었던 폴더를 지우면 끝이에요. 설정과 문구는 폴더 안 `data_share\`에만 저장돼요.
 
-자세한 바뀐 내용은 [CHANGELOG.md](CHANGELOG.md), 사용법은 [docs/USER_GUIDE.ko.txt](docs/USER_GUIDE.ko.txt), 기여 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)와 [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md)를 참고하세요.
+---
+
+## 이번 버전에서 바뀐 점 — v1.42.9 (2026-12-22)
+
+- **새 컬러풀 퀵 휠 (8칸 × 3쪽)**: 색 띠 휠, 꾹 눌러 기능 교체·자리 이동, 쪽 이름 바꾸기, 가운데 '무엇이든 찾기'(초성 검색).
+- **옆 목록 8종 확장**: 문구(연필 바로 수정·6초 되돌리기), 캡처, 클립보드, 매크로(3초 뒤 시작·Esc 취소), 금액 한글, 날짜(달력·올해 초/작년 말 등 자주 쓰는 날 20가지·기간 16가지), 형광펜(색·굵기·진하기), 빠른 메모(체크·어제 남은 것 가져오기·알림·지난 메모 검색).
+- **작은 글씨 글자 뽑기 다듬기**: 화면 글꼴로 다시 그려 견줘 오타를 줄여 줘요(설정 → 캡처에서 끌 수 있어요).
+- **매크로·캡처 손보기**: 녹화 뒤 이름 적고 퀵 휠 바로 올리기, 멈춘 동작부터 이어서 실행, 캡처 파일 이름에 창 이름 붙이기, 형광펜 단축키 충돌 시 빈 키 자동 이동.
+- **설정 8묶음 & 이전 설정 가져오기**: 새 폴더 첫 실행 시 예전 설정·문구·매크로·퀵 휠 배치 자동 이어받기, 파일 하나로 다른 PC 옮기기.
+- **저장 속도 & 녹화 테두리 수정**: 손이 쉴 때 백그라운드로 자동 보관해 저장 지연을 없애고, 녹화 테두리를 모서리 가는 ㄱ자 선으로 고쳤어요.
+- **v1.42.3 ~ v1.42.9 본체 기능**: 단축키 한 장 카드, 클립보드 큰 미리보기·사진 드래그 PNG 저장·`Win+Shift+S` 자동 등록·숫자 우클릭 한글 금액 변환, 빠른 실행 시작 메뉴 자동 검색, 퀵 휠 이미지 형식 일괄 변환.
+
+전체 변경 기록은 [CHANGELOG.md](CHANGELOG.md)에서 볼 수 있어요.
+
+---
+
+## 저장소 구성과 직접 빌드하기
+
+- 루트 (`CheokCheok.cs` 등) · `build.bat`: 척척 도우미 본체 소스
+- `fix/`: v1.42.9 새 퀵 휠·옆 목록·설정 정리·글자 뽑기 다듬기 확장 모듈(`CheokFix.dll`) 소스 및 테스트
+
+Windows에 기본으로 들어 있는 `.NET Framework 4` C# 컴파일러(`csc.exe`)로 `build.bat`을 실행해 본체를, `fix\bt.ps1`으로 `CheokFix.dll`을 빌드할 수 있어요. 별도 SDK나 NuGet 패키지는 필요 없어요.
 
 ---
 
 ## 라이선스
 
-- 본 프로젝트는 **MIT License**로 배포돼요. 자세한 내용은 [LICENSE](LICENSE)를 보세요.
-- 오프라인 한글 OCR 보정에 포함된 단어 빈도 사전(`ko_dic.gz`)은 **mecab-ko-dic** (Apache License 2.0)을 바탕으로 경량화했어요.
+- 이 프로그램은 **[MIT License](LICENSE)**로 공개돼 있어요.
+- 오프라인 한글 OCR 보정에 포함된 단어 빈도 사전(`ko_dic.gz`)은 **mecab-ko-dic**(Apache License 2.0)을 바탕으로 경량화했어요.
 - 프로그램 안에는 인터넷으로 연결하는 코드가 없어요.
-
----
-
-## English Summary
-
-**CheokCheok Helper (`v1.42.2`)** is a lightweight, offline Windows tray utility for repetitive office work — starting with **Excel sum verification and long scrolling screen capture** in a single portable executable.
-
-- **Quick start**: Download `cheokcheok-v1.42.2-win-x64.zip` from [Releases](https://github.com/bbangmioppa/cheokcheok/releases/latest), unzip, and run `CheokCheok.exe` (no installer, no admin rights, no network code).
-- **Highlights**: Excel `.xlsx` sum checker, scrolling/region capture & annotation, GIF/MP4/AVI recording, hybrid UIA + offline Windows OCR text extraction, smart clipboard with direct paste & line-by-line paste, radial quick wheel, dashboard with `Ctrl+K` search, window & comfort utilities, and keyboard/mouse macros with guarded auto-click.
-- **Build from source**: Run `build.bat` on Windows 10/11 (uses built-in .NET Framework 4 `csc.exe`, zero external packages).
-- **UI language**: Currently Korean only. Translation PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
-- **License**: MIT ([LICENSE](LICENSE)); bundled `ko_dic.gz` is derived from `mecab-ko-dic` (Apache 2.0).
